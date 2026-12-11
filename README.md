@@ -7,6 +7,7 @@
 [![Also](https://img.shields.io/badge/also-macOS%20x64%20%7C%20Linux%20x64%2Farm64-lightgrey?logo=linux&logoColor=white)](#supported-hosts)
 [![Native](https://img.shields.io/badge/native-no%20VM%20%C2%B7%20no%20Docker%20%C2%B7%20no%20Rosetta-success)](#why-this-exists)
 
+[![verify](https://github.com/ParkWardRR/pi32v2-toolchain-macos/actions/workflows/verify.yml/badge.svg)](https://github.com/ParkWardRR/pi32v2-toolchain-macos/actions/workflows/verify.yml)
 [![Verified](https://img.shields.io/badge/cross--check-36%2F36%20boundaries%20agree-brightgreen)](#what-verifysh-proves)
 [![clang](https://img.shields.io/badge/pi32v2--clang-23.1.7--3-orange?logo=llvm&logoColor=white)](https://github.com/jvitkauskas/pi32v2-llvm)
 [![Ghidra](https://img.shields.io/badge/Ghidra-12.2-red)](https://ghidra-sre.org/)
@@ -127,11 +128,17 @@ Instruction widths here run **2, 4 and 6 bytes** in the same listing, which is e
 |---|---|---|---|
 | macOS arm64 (Apple Silicon) | ✅ native Mach-O arm64 | ✅ | ✅ **yes** |
 | macOS x64 | ✅ upstream asset | ✅ | not tested |
-| Linux x64 | ✅ upstream asset | ✅ | ✅ (separate host) |
+| Linux x64 | ✅ upstream asset | ✅ | ✅ **in CI, every push** |
 | Linux arm64 | ✅ upstream asset | ✅ | not tested |
 | Windows x64 | ✅ upstream asset | ✅ | ❌ scripts are bash |
 
 `setup.sh` picks the right asset from `uname`. Rows marked "not tested" mean *I* haven't run them, not that they're known broken — reports welcome.
+
+CI runs the whole cross-check on Linux x64 on every push and reaches the same
+36/36, which is the result reproduced on a second architecture rather than
+merely asserted. The macOS arm64 row is verified by hand, because GitHub's
+arm64 macOS runners can't install Ghidra as cheaply — so the badge above
+covers Linux, and this table is explicit about which is which.
 
 ## Supply chain
 
@@ -173,3 +180,12 @@ Useful things:
 ## Licence
 
 [Blue Oak Model License 1.0.0](LICENSE.md) — permissive, plain-language, with an explicit patent grant. Applies to **this repository's** scripts and documentation. The tools it installs carry their own licences; see [NOTICE.md](NOTICE.md).
+
+> [!NOTE]
+> GitHub's sidebar will not show a licence for this repository. Its detector
+> only knows a fixed list (MIT, Apache-2.0, GPL, …) and `BlueOak-1.0.0` is not
+> on it, so the field reads empty even though [LICENSE.md](LICENSE.md) is the
+> verbatim canonical text from
+> [blueoakcouncil.org](https://blueoakcouncil.org/license/1.0.0). Every file
+> also carries an `SPDX-License-Identifier: BlueOak-1.0.0` header, which is
+> what automated tooling should read.
