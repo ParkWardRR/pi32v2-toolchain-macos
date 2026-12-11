@@ -1,0 +1,41 @@
+name: verify
+
+# Runs the cross-check on Linux, where a GitHub runner can install Ghidra.
+# The macOS arm64 path is verified by hand on real hardware; see the README's
+# "Supported hosts" table, which says so rather than implying CI covers it.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cross-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: bash -n setup.sh && bash -n verify.sh
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Ghidra
+        run: |
+          set -eux
+          V=11.2.1
+          B=20241105
+          curl -fsSL -o ghidra.zip \
+            "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${V}_build/ghidra_${V}_PUBLIC_${B}.zip"
+          unzip -q ghidra.zip -d "$HOME"
+          echo "GHIDRA_PREFIX=$HOME/ghidra_${V}_PUBLIC" >> "$GITHUB_ENV"
+
+      - name: Setup toolchain + module
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./setup.sh
+
+      - name: Cross-check
+        run: ./verify.sh

@@ -1,0 +1,4 @@
+# scratch from verify.sh (it defaults outside the repo, but just in case)
+pi32v2-verify/
+*.o
+*.bin
