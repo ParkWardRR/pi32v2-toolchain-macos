@@ -30,7 +30,7 @@ jobs:
     name: macOS arm64 (NEON + Metal)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Not preinstalled on the macOS runner images, unlike Linux.
       - uses: actions/setup-go@v5
@@ -90,9 +90,12 @@ jobs:
             || { echo "NEON disabled on an arm64 runner"; exit 1; }
 
       - name: Encoding-space sweep, GPU against CPU
-        # A sub-range, because a GitHub macOS runner is virtualised and may
-        # have no usable Metal device; the subcommand falls back to the CPU
-        # sweep and still checks the Rust implementation end to end.
+        # A sub-range to keep the job short; the full 2^32 sweep is a
+        # by-hand thing. The runner is virtualised but does present an
+        # "Apple Paravirtual device", so the Metal kernel really does run
+        # here and really is cross-checked against the Rust sweep. If a
+        # future image drops it, the subcommand falls back to the CPU sweep
+        # rather than failing.
         run: ./pi32v2ctl sweep -lo 0xff00 -hi 0xff80
 
       - name: Install the vendor toolchain
@@ -114,7 +117,7 @@ jobs:
     name: Linux x86_64 (scalar fallbacks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Confirm the committed reproducers are present
         # The spec-defect registry cites files under tests/corpus/ as its
