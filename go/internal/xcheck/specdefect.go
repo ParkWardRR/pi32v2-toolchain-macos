@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// SpecDefect records an encoding where the ghidra-jieli SLEIGH specification
+// SpecDefect records an opcode where the ghidra-jieli SLEIGH specification
 // disagrees with the vendor's own toolchain, and where pi32d has been shown to
 // follow the specification faithfully.
 //
@@ -27,26 +27,34 @@ import (
 // the fault is upstream.
 //
 // A list like this is exactly the mechanism by which a decoder bug gets
-// quietly reclassified as somebody else's problem. Three rules keep it honest:
+// quietly reclassified as somebody else's problem. These rules keep it honest:
 //
-//  1. An entry requires `Verified` to name a reproducer committed under
-//     tests/corpus/, so the claim can be re-checked by anyone.
-//  2. The match is on the exact first halfword *and* the exact byte string,
-//     not a pattern. A new encoding never lands in here by accident.
-//  3. `pi32v2ctl verify -with-ghidra` re-proves every entry from scratch; it
-//     does not consult this list. The list only annotates the fast path.
+//  1. An entry is scoped to one first halfword and one specification
+//     mnemonic. It cannot excuse a disagreement elsewhere in the ISA.
+//  2. The specification's span must be a strict, byte-aligned prefix of the
+//     vendor's. That is what "over-match" means; anything else is a conflict.
+//  3. `Verified` must name a reproducer committed under tests/corpus/, so
+//     the claim can be re-checked by anyone.
+//  4. `pi32v2ctl verify -with-ghidra` re-proves entries from scratch and
+//     never consults this list. The list only annotates the fast path, and
+//     is never applied to a pi32d-versus-Ghidra comparison.
+//
+// An entry is deliberately *not* keyed on the full byte string. The defect is
+// a property of the over-matching form, so it reaches every immediate operand
+// that form accepts -- 22 distinct encodings turned up in a single 1200
+// program fuzz run. Enumerating them individually would mean a growing list
+// that still says the same thing, and would hide how wide the defect is.
 type SpecDefect struct {
-	// Bytes is the exact byte string, as the vendor's decoder spans it.
-	Bytes string
-	// SpecBytes is the shorter span the specification claims. Recorded
-	// explicitly, and matched exactly, so that a decoder whose answer has
-	// drifted to some third reading is reported rather than excused.
-	SpecBytes string
-	// SpecSays is what the SLEIGH spec (hence pi32d and Ghidra) decodes.
-	SpecSays string
-	// VendorSays is what llvm-objdump decodes.
+	// Halfword is the first halfword, formatted as the two bytes appear in
+	// a listing (little-endian, so `0c ff` is halfword 0xff0c).
+	Halfword string
+	// SpecMnemonic is the mnemonic the specification produces here. Part of
+	// the key: a *different* form matching this opcode is not this defect.
+	SpecMnemonic string
+	// SpecSays and VendorSays describe the two readings, for the report.
+	SpecSays   string
 	VendorSays string
-	// Kind describes how the spec is wrong.
+	// Kind explains how the specification is wrong.
 	Kind string
 	// Verified names the committed reproducer proving Ghidra agrees with
 	// pi32d, i.e. that the defect really is in the specification.
@@ -59,41 +67,56 @@ type SpecDefect struct {
 // absence -- it has to be enumerated.
 var knownSpecDefects = []SpecDefect{
 	{
-		Bytes:      "0c ff 5d 06 08 00",
-		SpecBytes:  "0c ff 5d 06",
-		SpecSays:   "or [r0+0x30], #0xdd00000 (4 bytes)",
-		VendorSays: "ifs (r0 > 1629) goto 16 (6 bytes)",
+		Halfword:     "0c ff",
+		SpecMnemonic: "or",
+		SpecSays:     "or [r0+0x30], #<imm> (4 bytes)",
+		VendorSays:   "ifs (r0 > <imm>) goto <target> (6 bytes)",
 		Kind: "over-match: pi32v2_ins_logicops.sinc's " +
 			"`or [eregA+offset], #packedimm12` form constrains halfword 1 " +
-			"only through the packedimm12 subtable. Some halfword-1 values " +
-			"satisfy a packedimm12 production while really belonging to a " +
-			"6-byte compare-and-branch, which the spec has no form for at " +
-			"all (see the coverage-gap list for 0xff0c).",
+			"only through the packedimm12 subtable. Many halfword-1 values " +
+			"satisfy some packedimm12 production while really belonging to " +
+			"a 6-byte signed compare-and-branch, which the specification " +
+			"has no form for at all -- 0xff0c also appears in the " +
+			"coverage-gap list for exactly that reason.",
 		Verified: "tests/corpus/spec-overmatch-ff0c.bin",
 	},
 }
 
-// LookupSpecDefect returns the recorded defect for a byte string, if any.
-// Matching is on the full span both decoders disagree about, so a near-miss
-// encoding is reported as an ordinary conflict rather than silently excused.
-// Both spans must match exactly. Matching the vendor side alone would excuse
-// any future pi32d answer at that address, including a genuinely wrong one.
-func LookupSpecDefect(vendorBytes, specBytes string) (SpecDefect, bool) {
-	v, s := normalizeHex(vendorBytes), normalizeHex(specBytes)
+// LookupSpecDefect reports whether a disagreement is a recorded upstream
+// over-match. Both the opcode and the specification's mnemonic must match,
+// and the specification's span must be a strict byte-aligned prefix of the
+// vendor's -- so a decoder whose answer has drifted to some third reading is
+// reported as a conflict rather than excused.
+func LookupSpecDefect(vendor, spec Insn) (SpecDefect, bool) {
+	v, s := normalizeHex(vendor.Bytes), normalizeHex(spec.Bytes)
+	if !isStrictBytePrefix(v, s) {
+		return SpecDefect{}, false
+	}
 	for _, d := range knownSpecDefects {
-		if normalizeHex(d.Bytes) == v && normalizeHex(d.SpecBytes) == s {
-			return d, true
+		if !strings.HasPrefix(s, normalizeHex(d.Halfword)) {
+			continue
 		}
+		if mnemonicOf(spec.Text) != d.SpecMnemonic {
+			continue
+		}
+		return d, true
 	}
 	return SpecDefect{}, false
 }
 
-// IsOvermatch reports whether the recorded spans really describe an
-// over-match: the specification claiming a strict prefix of the instruction
-// the vendor decodes. Checked by test rather than assumed.
-func (d SpecDefect) IsOvermatch() bool {
-	v, s := normalizeHex(d.Bytes), normalizeHex(d.SpecBytes)
-	return len(s) < len(v) && strings.HasPrefix(v, s+" ")
+// isStrictBytePrefix reports whether `spec` is a shorter, byte-aligned prefix
+// of `vendor`. Both are space-separated lowercase hex bytes.
+func isStrictBytePrefix(vendor, spec string) bool {
+	return len(spec) < len(vendor) && strings.HasPrefix(vendor, spec+" ")
+}
+
+// mnemonicOf takes the first whitespace-separated word of a disassembly line.
+func mnemonicOf(text string) string {
+	f := strings.Fields(text)
+	if len(f) == 0 {
+		return ""
+	}
+	return f[0]
 }
 
 // KnownSpecDefects exposes the registry for documentation and tests.
@@ -101,5 +124,9 @@ func KnownSpecDefects() []SpecDefect { return knownSpecDefects }
 
 // String renders a defect for a report.
 func (d SpecDefect) String() string {
-	return fmt.Sprintf("%s: spec %s / vendor %s", d.Bytes, d.SpecSays, d.VendorSays)
+	return fmt.Sprintf("halfword %s (%s): spec %s / vendor %s",
+		d.Halfword, d.SpecMnemonic, d.SpecSays, d.VendorSays)
 }
+
+// Key identifies a defect for counting.
+func (d SpecDefect) Key() string { return d.Halfword + " " + d.SpecMnemonic }

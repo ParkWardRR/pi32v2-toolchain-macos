@@ -228,7 +228,7 @@ func Compare(a, b Listing) Result {
 			// any difference there is a genuine bug in one of them and
 			// must never be excused by the registry.
 			if vendorIs(a.Name) {
-				if d, ok := LookupSpecDefect(ia.Bytes, ib.Bytes); ok {
+				if d, ok := LookupSpecDefect(ia, ib); ok {
 					r.Overmatches = append(r.Overmatches, Overmatch{Addr: addr, Defect: d})
 					gapSpans[addr] = addr + uint64(len(strings.Fields(ia.Bytes)))
 					continue
