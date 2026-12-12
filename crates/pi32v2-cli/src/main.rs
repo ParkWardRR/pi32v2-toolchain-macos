@@ -24,6 +24,16 @@ usage:
   pi32d --bench <file>         decode throughput
   pi32d --spec                 the SLEIGH commit this decoder was generated
                                from, and table sizes
+  pi32d --sweep                exhaustively classify all 2^32 encodings:
+                               non-instructions, forced widths, widths
+                               decided by SLEIGH's tiebreak, and widths the
+                               specification leaves undetermined. Takes no
+                               input file.
+      --threads <n>            worker threads (default: available cores)
+      --witnesses <n>          ambiguity examples to print (default 32)
+      --hw0 <lo>:<hi>          sweep only this halfword-0 range
+  pi32d --export-tables <f>    write the generated decode tables as a flat
+                               binary, for the Metal sweep kernel
   pi32d --help
 
 The ISA tables are generated from Quarkslab's ghidra-jieli SLEIGH
@@ -49,13 +59,46 @@ fn run(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--spec") {
         return spec();
     }
+    if let Some(i) = args.iter().position(|a| a == "--export-tables") {
+        let path = args.get(i + 1).ok_or("--export-tables needs a path")?;
+        let blob = pi32v2_isa::export::blob();
+        std::fs::write(path, &blob).map_err(|e| format!("writing {path}: {e}"))?;
+        println!(
+            "wrote {} bytes of tables for spec {} ({} forms) to {path}",
+            blob.len(),
+            pi32v2_isa::SPEC_COMMIT,
+            pi32v2_isa::FORMS.len()
+        );
+        return Ok(());
+    }
 
     let mut mode = Mode::Listing;
     let mut base: u32 = 0;
     let mut path: Option<&str> = None;
+    let mut threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let mut witnesses = 32usize;
+    let mut hw0_range: Option<core::ops::Range<u32>> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--sweep" => mode = Mode::Sweep,
+            "--threads" => {
+                i += 1;
+                let v = args.get(i).ok_or("--threads needs a count")?;
+                threads = v.parse().map_err(|_| format!("bad thread count: {v}"))?;
+            }
+            "--witnesses" => {
+                i += 1;
+                let v = args.get(i).ok_or("--witnesses needs a count")?;
+                witnesses = v.parse().map_err(|_| format!("bad count: {v}"))?;
+            }
+            "--hw0" => {
+                i += 1;
+                let v = args.get(i).ok_or("--hw0 needs lo:hi")?;
+                hw0_range = Some(parse_range(v)?);
+            }
             "--xcheck" => mode = Mode::Xcheck,
             "--stats" => mode = Mode::Stats,
             "--sync" => mode = Mode::Sync,
@@ -73,6 +116,14 @@ fn run(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
+    // The sweep reads the encoding space, not a file.
+    if let Mode::Sweep = mode {
+        let stdout = std::io::stdout();
+        let mut out = BufWriter::with_capacity(1 << 16, stdout.lock());
+        sweep_cmd(threads, witnesses, hw0_range, &mut out).map_err(|e| e.to_string())?;
+        return out.flush().map_err(|e| e.to_string());
+    }
+
     let path = path.ok_or("no input file; try --help")?;
     let code = read_input(path)?;
     if code.len() < 2 {
@@ -87,6 +138,9 @@ fn run(args: &[String]) -> Result<(), String> {
         Mode::Stats => stats(&code, base, &mut out),
         Mode::Sync => sync(&code, &mut out),
         Mode::Bench => bench(&code, base, &mut out),
+        // Handled above: the sweep takes no input file, so it returns
+        // before the file is read.
+        Mode::Sweep => unreachable!(),
     };
     r.map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())
@@ -98,6 +152,190 @@ enum Mode {
     Stats,
     Sync,
     Bench,
+    Sweep,
+}
+
+/// Parses `lo:hi` as a half-open halfword-0 range.
+fn parse_range(s: &str) -> Result<core::ops::Range<u32>, String> {
+    let (a, b) = s.split_once(':').ok_or("expected lo:hi")?;
+    let lo = parse_u32(a).ok_or_else(|| format!("bad range start: {a}"))?;
+    let hi = parse_u32(b).ok_or_else(|| format!("bad range end: {b}"))?;
+    if lo >= hi || hi > 0x1_0000 {
+        return Err(format!("range {s} is not within 0:10000"));
+    }
+    Ok(lo..hi)
+}
+
+/// Exhaustive classification of the encoding space. See
+/// [`pi32v2_dis::sweep`] for what the three verdicts mean and why the
+/// ambiguous one is the interesting one.
+fn sweep_cmd(
+    threads: usize,
+    witness_cap: usize,
+    hw0_range: Option<core::ops::Range<u32>>,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    use pi32v2_dis::sweep;
+
+    let range = hw0_range.clone().unwrap_or(0..0x1_0000);
+    let whole = range == (0..0x1_0000);
+
+    writeln!(out, "pi32v2 encoding-space sweep")?;
+    writeln!(out, "  spec            {}", pi32v2_isa::SPEC_COMMIT)?;
+    writeln!(out, "  forms           {}", pi32v2_isa::FORMS.len())?;
+    writeln!(
+        out,
+        "  halfword 0      {:#06x}..{:#06x}{}",
+        range.start,
+        range.end,
+        if whole { " (all)" } else { "" }
+    )?;
+    writeln!(out, "  halfword 1      0x0000..0x10000 (all)")?;
+    // Not a sampling compromise: nothing in the spec constrains halfword 2,
+    // so (hw0, hw1) is the whole decision space. Printed rather than
+    // asserted silently, because the claim is what makes the sweep
+    // exhaustive.
+    let hw2 = sweep::hw2_sensitive_forms();
+    writeln!(
+        out,
+        "  halfword 2      held at 0; {hw2} forms constrain it, so the swept\n\
+         {:18}space is {}",
+        "",
+        if hw2 == 0 {
+            "the ISA's complete decision space"
+        } else {
+            "INCOMPLETE -- verdicts are conditional"
+        }
+    )?;
+    writeln!(out, "  threads         {threads}")?;
+    writeln!(out, "  neon            {}", pi32v2_dis::NEON)?;
+
+    let t0 = std::time::Instant::now();
+    let result = if whole {
+        sweep::sweep_all(threads, witness_cap)
+    } else {
+        sweep::sweep_hw0_range(range, witness_cap)
+    };
+    let elapsed = t0.elapsed();
+
+    let s = result.stats;
+    let total = s.total();
+    let pct = |n: u64| {
+        if total == 0 {
+            0.0
+        } else {
+            100.0 * n as f64 / total as f64
+        }
+    };
+
+    writeln!(out, "\n  encodings       {total}")?;
+    writeln!(out, "  elapsed         {:.3}s", elapsed.as_secs_f64())?;
+    if elapsed.as_secs_f64() > 0.0 {
+        writeln!(
+            out,
+            "  rate            {:.1} M encodings/s",
+            total as f64 / elapsed.as_secs_f64() / 1e6
+        )?;
+    }
+
+    writeln!(out, "\n  VERDICTS")?;
+    writeln!(
+        out,
+        "    not an instruction   {:>12}  {:>6.2}%",
+        s.holes,
+        pct(s.holes)
+    )?;
+    for (len, n) in [(2, s.forced2), (4, s.forced4), (6, s.forced6)] {
+        writeln!(out, "    forced {len}-byte       {n:>12}  {:>6.2}%", pct(n))?;
+    }
+    writeln!(
+        out,
+        "    decided by tiebreak  {:>12}  {:>6.2}%\n\
+         \x20     widths differ; SLEIGH's most-constrained-pattern rule picks\n\
+         \x20     one. Determined, but by the rule rather than by the bits --\n\
+         \x20     so a decoder implementing that rule differently diverges here.",
+        s.tiebreak,
+        pct(s.tiebreak)
+    )?;
+    writeln!(
+        out,
+        "    UNDETERMINED         {:>12}  {:>6.2}%",
+        s.ambiguous,
+        pct(s.ambiguous)
+    )?;
+
+    if s.ambiguous == 0 {
+        writeln!(
+            out,
+            "\n  Every encoding's width is determined: either the matching forms\n\
+             \x20 agree, or SLEIGH's most-constrained rule settles it outright.\n\
+             \x20 No width in the swept space depends on table order."
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\n  UNDETERMINED WIDTHS — here the matching forms disagree about the\n\
+             \x20 instruction's width, and the most constrained of them disagree\n\
+             \x20 too, so SLEIGH's rule does not settle it. The width falls out of\n\
+             \x20 table emission order, which means it is arbitrary. Worth\n\
+             \x20 reporting upstream, and worth checking against Ghidra:\n\
+             \x20   pi32v2ctl verify -bin <blob> -with-ghidra"
+        )?;
+        writeln!(
+            out,
+            "\n    {:17}  {:>8}  {:>8}",
+            "bytes", "chosen", "also"
+        )?;
+        for w in &result.witnesses {
+            let b = w.bytes();
+            writeln!(
+                out,
+                "    {:02x} {:02x} {:02x} {:02x}        {:>8}  {:>8}",
+                b[0], b[1], b[2], b[3], w.chosen, w.other
+            )?;
+        }
+        if s.ambiguous as usize > result.witnesses.len() {
+            writeln!(
+                out,
+                "    ... and {} more (raise --witnesses to see them)",
+                s.ambiguous as usize - result.witnesses.len()
+            )?;
+        }
+    }
+
+    // Only meaningful for a full sweep: a form unreached in a slice of the
+    // space says nothing at all.
+    if whole {
+        let dead = sweep::unreachable_forms(&result.reached);
+        writeln!(out, "\n  FORM REACHABILITY")?;
+        writeln!(
+            out,
+            "    reachable            {:>12} of {}",
+            pi32v2_isa::FORMS.len() - dead.len(),
+            pi32v2_isa::FORMS.len()
+        )?;
+        if dead.is_empty() {
+            writeln!(out, "    every form in the table matches some encoding.")?;
+        } else {
+            writeln!(
+                out,
+                "    unreachable          {:>12}\n\
+                 \x20   A form no encoding can select is either shadowed by a\n\
+                 \x20   more specific form, or needs halfword 2 to be non-zero,\n\
+                 \x20   which this sweep holds at 0. Listed with their source:",
+                dead.len()
+            )?;
+            for &i in dead.iter().take(40) {
+                let f = &pi32v2_isa::FORMS[i];
+                writeln!(out, "      [{i:3}] {:14} {}", f.mnemonic, f.src)?;
+            }
+            if dead.len() > 40 {
+                writeln!(out, "      ... and {} more", dead.len() - 40)?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn read_input(path: &str) -> Result<Vec<u8>, String> {

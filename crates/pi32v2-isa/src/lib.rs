@@ -33,7 +33,7 @@ mod generated {
 pub use generated::{
     ATTACH, BUCKETS, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, Extra, ExtraCmp, FORMS, FormDef,
     CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND,
-    SPEC_COMMIT, render,
+    Guard, SPEC_COMMIT, render,
 };
 
 /// Where a rendered instruction's text is written.
@@ -134,6 +134,7 @@ pub const SREG: [&str; 16] = [
     "usp", "ssp", "sp", "pc",
 ];
 
+pub mod export;
 pub mod sub;
 
 #[cfg(test)]

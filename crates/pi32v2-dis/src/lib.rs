@@ -34,6 +34,7 @@ use pi32v2_isa::{
 };
 
 pub mod bulk;
+pub mod sweep;
 pub mod stream;
 
 pub use pi32v2_isa::SPEC_COMMIT;
@@ -321,7 +322,7 @@ unsafe fn match_hw0_neon(from: usize, len: usize, hw0: u16) -> Option<usize> {
 /// decodes nothing — and a spurious match does not produce one wrong line,
 /// it moves every boundary after it.
 #[inline]
-fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
+pub(crate) fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
     for g in f.guards {
         let mut ok = false;
         for (m, v) in g.alternatives {
@@ -340,7 +341,7 @@ fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
 /// The six non-equality constraints in the spec, all range checks on token
 /// fields in the stack and move categories.
 #[inline]
-fn extras_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
+pub(crate) fn extras_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
     for e in f.extra {
         let width = (e.hi - e.lo + 1) as u32;
         let raw = ((hw[e.token as usize] as u32) >> e.lo) & ((1u32 << width) - 1);
