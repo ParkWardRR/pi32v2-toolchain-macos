@@ -66,6 +66,13 @@ jobs:
       - name: Go vet and tests
         working-directory: go
         run: |
+          # `go vet ./...` and `go test ./...` both succeed when a package is
+          # simply absent, so they passed on a checkout that was missing the
+          # entire CLI source. Assert the packages are there first.
+          for pkg in ./cmd/pi32v2ctl ./internal/xcheck ./internal/toolchain; do
+            go list "$pkg" > /dev/null \
+              || { echo "missing Go package $pkg -- is it committed?"; exit 1; }
+          done
           go vet ./...
           go test ./...
 
@@ -134,5 +141,12 @@ jobs:
       - name: Go vet and tests
         working-directory: go
         run: |
+          # `go vet ./...` and `go test ./...` both succeed when a package is
+          # simply absent, so they passed on a checkout that was missing the
+          # entire CLI source. Assert the packages are there first.
+          for pkg in ./cmd/pi32v2ctl ./internal/xcheck ./internal/toolchain; do
+            go list "$pkg" > /dev/null \
+              || { echo "missing Go package $pkg -- is it committed?"; exit 1; }
+          done
           go vet ./...
           go test ./...

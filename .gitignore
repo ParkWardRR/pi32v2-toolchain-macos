@@ -15,7 +15,12 @@ pi32v2-verify/
 
 # Go
 /go/bin/
-pi32v2ctl
+# The built binary at the repository root, and *only* that. Without the
+# leading slash this pattern also matched the directory go/cmd/pi32v2ctl,
+# which silently kept the entire CLI source out of the repository -- `go
+# vet ./...` then passed vacuously on a fresh checkout because there was
+# nothing there to vet. The build step in CI is what caught it.
+/pi32v2ctl
 
 # Metal
 *.air
