@@ -2,10 +2,19 @@
 
 # Roadmap: a native pi32v2 disassembler in Rust, driven from Go, with no JVM
 
-This document is the analysis of where the repository stands, the case for
-rewriting it, and the plan that rewrite follows. It is written to be read
+This document is the analysis of where the repository stood, the case for
+rewriting it, and the plan that rewrite followed. It is written to be read
 before the code, and to stay honest about which parts of the plan are a real
 engineering win and which are decoration.
+
+> [!NOTE]
+> **Status: all nine phases are done.** This file is kept as written, in the
+> past tense of a plan rather than rewritten into a description of the result,
+> because the reasoning is the useful part — including §2.1's argument about
+> where Metal is and is not worth it, and §2.2's defence that the cross-check
+> still means something. Section 4 now carries the measured outcomes beside
+> the targets, including the two the plan got wrong. For what the code
+> actually does, read the [README](README.md).
 
 ---
 
@@ -354,24 +363,53 @@ ISA data we generate from*, which is a stronger attribution claim than
 
 ## 4. How success is measured
 
-Not by "it's in Rust now". By these, all of which are checked in Phase 7–8
+Not by "it's in Rust now". By these, all of which were checked in Phase 7–8
 and reported with real numbers:
 
-| | Now | Target |
-|---|---|---|
-| Decode 72 B `.text` | 4 500 ms | < 5 ms end-to-end |
-| Decode 1 MB firmware | not practical | < 100 ms |
-| Required dependencies | JDK + Ghidra 400 MB + bash + python3 + gh | one static binary |
-| Writes into Homebrew's tree | yes, "may need sudo" | no |
-| Callable as a library | no | yes, Rust + C ABI |
-| Encodings cross-checked | 36 | millions |
-| Boundary agreement | 36/36 | must stay 100 % on every sample, and hold across the fuzz corpus |
+| | Before | Target | **Measured** |
+|---|---|---|---|
+| Decode 72 B `.text` | 4 500 ms | < 5 ms end-to-end | **2.2 ms** ✅ |
+| Decode 1 MB firmware | not practical | < 100 ms | **≈3.5 ms** at 289 MB/s ✅ |
+| Required dependencies | JDK + Ghidra 400 MB + bash + python3 + gh | one static binary | **one static binary** ✅ |
+| Writes into Homebrew's tree | yes, "may need sudo" | no | **no**, unless you ask for the optional Ghidra module ✅ |
+| Callable as a library | no | yes, Rust + C ABI | **Rust yes; no C ABI** ⚠️ |
+| Encodings cross-checked | 36 | millions | **302,848 fuzzed, 4,294,967,296 swept** ✅ |
+| Boundary agreement | 36/36 | 100 % on every sample, and across the fuzz corpus | **36/36, and 0 decoder disagreements in 302,848 instructions** ✅ |
 
-The last row is the one that can fail honestly. If the Rust decoder and
-llvm-objdump disagree on some encoding the old 36-instruction sample never
-reached, that is a *finding* — about the SLEIGH spec, or about LLVM, or about
-our transliteration — and the roadmap's position is that it gets reported
-with the encoding that triggered it, not smoothed over.
+Two things to say plainly about that table.
+
+**The C ABI was not built.** It was listed as a target and nothing needs it
+yet: `pi32d` covers the command-line cases and `pi32v2-dis` covers the Rust
+ones. Shipping an unused FFI surface would have meant a stable layout to
+maintain for no caller. Not done, and not quietly dropped either.
+
+**The last row's caveat is the real result.** The plan said that a
+disagreement with llvm-objdump on an encoding the 36-instruction sample never
+reached would be a *finding*, reported with the bytes that triggered it rather
+than smoothed over. That is exactly what happened, and it needed a distinction
+the plan had not anticipated: a difference from the vendor is one of **three**
+things, not two —
+
+- a decoder disagreement (a bug here: three were found and fixed);
+- a specification coverage gap (the spec has no form; 58 distinct opcodes);
+- a specification over-match (the spec claims a shorter instruction than the
+  vendor; one, at halfword `0xff0c`).
+
+Collapsing the last two into the first would have made the headline number
+look like 19 bugs. Collapsing them into "not our problem" without evidence
+would have been worse. Each over-match now requires Ghidra — an independent
+implementation of the same specification — to agree with `pi32d` byte for
+byte, with a committed reproducer.
+
+### Phases beyond the plan
+
+The sweep (Phase 5) was scoped as a coverage map. It also answered a question
+the plan never asked: whether the specification determines every instruction
+width, or whether some widths depend on SLEIGH's tiebreak rule, or on nothing
+at all. Of 4.29 billion encodings, 1,966,080 are decided by the tiebreak and
+**zero** are undetermined. Finding that required separating "several forms
+match" from "several forms match and the rule does not decide", which is a
+distinction worth having.
 
 ---
 
@@ -391,3 +429,33 @@ check reports when the spec moved.
 
 **Metal being decorative.** Addressed by scoping it to the one workload where
 the GPU genuinely wins, and saying so in the README (§2.1).
+
+---
+
+## 6. What the risks actually did
+
+**The SLEIGH subset was bigger than it looked** — in a way the mitigation did
+not cover. `sleigh-mini` failing loudly on unknown constructs worked, but the
+failures that cost time were the ones where it did *not* fail: 24 forms whose
+display section prints a literal `{`, so naive brace counting swallowed the
+next definition; and `;` inside a multi-line `[...]` action block looking like
+a statement terminator. Both produced a parse that was quietly short, not an
+error. What saved it was counting forms against the specification's own total
+and refusing to proceed on a mismatch.
+
+**Divergence from llvm-objdump happened, and was the point.** Three real
+decoder bugs, all found by the fuzzer, none reachable from the 36-instruction
+sample. The one that mattered most — forms needing guards for the subtables
+they invoke — would never have shown up without generated C.
+
+**Upstream SLEIGH changes** are still a `cargo build`, and the pin is now by
+commit *and* by per-file SHA-256, printable with `pi32d --sources`. That
+turned out to matter for a reason the plan did not foresee: the installed
+Ghidra module's revision could not be read reliably from git, so the hashes
+are what make the three-way comparison's premise checkable instead of assumed.
+
+**Metal was decorative at first, and measurably so.** The first kernel ran in
+1.75 s against 1.75 s for ten CPU threads — scoping it to the right workload
+was necessary but not sufficient. Two occupancy fixes got it to 0.49 s, and
+the honest version of the claim is 3.5x on one workload, with every counter
+cross-checked against the CPU implementation.
