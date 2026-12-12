@@ -26,8 +26,68 @@ impl Parser {
         for line in lines {
             self.statement(line)?;
         }
+        self.resolve_pattern_subtables();
         self.resolve_display_operands();
         Ok(())
+    }
+
+    /// Split each segment's bare identifiers into operand *fields* and
+    /// invoked *subtables*.
+    ///
+    /// Done as a post-pass because patterns reference subtables defined
+    /// later in the file, so the full name set is not known while parsing.
+    ///
+    /// This matters for instruction length, not just tidiness. A subtable
+    /// spanning two halfwords extends the form that invokes it, and the only
+    /// forms in this spec that rely on that are the two using SLEIGH's `...`
+    /// operator:
+    ///
+    /// ```text
+    /// :call jaddr23 is (group=7 & ins0612=0x2A) ... & jaddr23
+    /// :goto jaddr23 is (group=7 & ins0612=0x2B) ... & jaddr23
+    /// ```
+    ///
+    /// Every other form states its halfwords explicitly with `;`. Leaving
+    /// `jaddr23` classified as a field made those two four-byte branches
+    /// decode as two bytes, which desynchronises the listing after every
+    /// long call or jump.
+    fn resolve_pattern_subtables(&mut self) {
+        let subtable_names: Vec<String> =
+            self.isa.subtables.iter().map(|s| s.name.clone()).collect();
+        let is_field = |n: &str| {
+            self.isa
+                .fields
+                .iter()
+                .chain(self.isa.context_fields.iter())
+                .any(|f| f.name == n)
+        };
+
+        let split = |form: &mut Form| {
+            for seg in &mut form.segments {
+                let mut fields = Vec::new();
+                for name in std::mem::take(&mut seg.operands) {
+                    if !is_field(&name) && subtable_names.contains(&name) {
+                        seg.subtables.push(name);
+                    } else {
+                        fields.push(name);
+                    }
+                }
+                seg.operands = fields;
+            }
+        };
+
+        for form in &mut self.isa.forms {
+            split(form);
+        }
+        // Subtable productions can invoke subtables too, and their spans
+        // feed the same length calculation.
+        let mut tables = std::mem::take(&mut self.isa.subtables);
+        for st in &mut tables {
+            for form in &mut st.productions {
+                split(form);
+            }
+        }
+        self.isa.subtables = tables;
     }
 
     fn skip(&mut self, kind: &str, detail: impl Into<String>, src: &SrcRef) {

@@ -216,7 +216,7 @@ pub fn decode(code: &[u8], addr: u32) -> Option<Insn> {
         if hw[1] & f.masks[1] != f.values[1] || hw[2] & f.masks[2] != f.values[2] {
             continue;
         }
-        if !extras_hold(f, &hw) {
+        if !extras_hold(f, &hw) || !guards_hold(f, &hw) {
             continue;
         }
         let mut bytes = [0u8; 6];
@@ -309,6 +309,32 @@ unsafe fn match_hw0_neon(from: usize, len: usize, hw0: u16) -> Option<usize> {
         k += 1;
     }
     None
+}
+
+/// Do every invoked subtable's constraints admit at least one production?
+///
+/// SLEIGH will not select a form whose subtable has no applicable
+/// production, and some forms describe a whole halfword only through a
+/// subtable. Skipping this check makes those forms match encodings nothing
+/// should match: `0c ff 3f 02` decoded as a four-byte `or` whose
+/// `packedimm12` operand has no valid production, where Ghidra correctly
+/// decodes nothing — and a spurious match does not produce one wrong line,
+/// it moves every boundary after it.
+#[inline]
+fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
+    for g in f.guards {
+        let mut ok = false;
+        for (m, v) in g.alternatives {
+            if hw[0] & m[0] == v[0] && hw[1] & m[1] == v[1] && hw[2] & m[2] == v[2] {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 /// The six non-equality constraints in the spec, all range checks on token

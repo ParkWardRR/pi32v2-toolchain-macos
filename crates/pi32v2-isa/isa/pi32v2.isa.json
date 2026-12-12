@@ -1834,11 +1834,11 @@
               "value": 1
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "parainst",
             "repstart"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [
@@ -1891,10 +1891,10 @@
               "value": 1
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "cdtinst"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [
@@ -1938,10 +1938,10 @@
               "value": 0
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "parainst"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [
@@ -1991,10 +1991,10 @@
               "value": 1
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "parainst"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [
@@ -2226,10 +2226,10 @@
               "value": 1
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr9"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -2266,10 +2266,10 @@
               "value": 42
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr23"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -2311,10 +2311,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr32"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -2391,10 +2391,10 @@
               "value": 1
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr12"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -2431,10 +2431,10 @@
               "value": 43
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr23"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -2563,10 +2563,11 @@
             }
           ],
           "operands": [
-            "regAl",
-            "jaddr9"
+            "regAl"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9"
+          ]
         }
       ],
       "actions": [],
@@ -2615,10 +2616,11 @@
             }
           ],
           "operands": [
-            "regAl",
-            "jaddr9"
+            "regAl"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9"
+          ]
         }
       ],
       "actions": [],
@@ -2680,10 +2682,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -2741,10 +2744,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -2826,10 +2830,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -2911,10 +2916,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -2996,10 +3002,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -3081,10 +3088,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -3160,10 +3168,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -3244,10 +3253,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3304,10 +3314,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3364,10 +3375,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3424,10 +3436,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3484,10 +3497,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -3544,10 +3557,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -3604,10 +3617,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3664,10 +3678,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3724,10 +3739,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3784,10 +3800,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3844,10 +3861,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3904,10 +3922,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "jaddr9e"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -3965,10 +3984,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -4050,10 +4070,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -4135,10 +4156,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -4220,10 +4242,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [
@@ -4315,10 +4338,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4386,10 +4409,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4457,10 +4480,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4528,10 +4551,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4593,10 +4616,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4664,10 +4687,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4735,10 +4758,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4806,10 +4829,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4877,10 +4900,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -4948,10 +4971,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5019,10 +5042,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5084,10 +5107,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5149,10 +5172,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5202,10 +5225,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5267,10 +5290,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5332,10 +5355,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5397,10 +5420,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5462,10 +5485,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5520,17 +5543,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5585,17 +5609,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5650,17 +5675,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5715,17 +5741,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5780,17 +5807,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5845,17 +5873,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -5912,10 +5941,11 @@
         {
           "constraints": [],
           "operands": [
-            "imm2531",
-            "jaddr9e"
+            "imm2531"
           ],
-          "subtables": []
+          "subtables": [
+            "jaddr9e"
+          ]
         }
       ],
       "actions": [],
@@ -5970,17 +6000,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6035,17 +6066,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6100,17 +6132,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6165,17 +6198,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6230,17 +6264,18 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "jaddr16e"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6810,10 +6845,11 @@
           ],
           "operands": [
             "ins0003",
-            "popreglist4",
             "rets"
           ],
-          "subtables": []
+          "subtables": [
+            "popreglist4"
+          ]
         }
       ],
       "actions": [
@@ -6870,10 +6906,11 @@
             }
           ],
           "operands": [
-            "ins0003",
-            "popreglist3"
+            "ins0003"
           ],
-          "subtables": []
+          "subtables": [
+            "popreglist3"
+          ]
         }
       ],
       "actions": [
@@ -6929,10 +6966,10 @@
               "value": 72
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "popsrmap"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -6970,10 +7007,11 @@
             }
           ],
           "operands": [
-            "ins0003",
-            "poppcregs"
+            "ins0003"
           ],
-          "subtables": []
+          "subtables": [
+            "poppcregs"
+          ]
         }
       ],
       "actions": [],
@@ -7019,10 +7057,11 @@
             }
           ],
           "operands": [
-            "ins0003",
-            "pushreglist3"
+            "ins0003"
           ],
-          "subtables": []
+          "subtables": [
+            "pushreglist3"
+          ]
         }
       ],
       "actions": [
@@ -7080,10 +7119,10 @@
               "value": 4
             }
           ],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "pshretsregs"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -7128,10 +7167,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "pshmap"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -7176,10 +7215,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "popmap"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -7232,10 +7271,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "pshmap"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -7288,10 +7327,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "popmap"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -8743,10 +8782,11 @@
             }
           ],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -9266,10 +9306,11 @@
           ],
           "operands": [
             "regAl",
-            "regBl",
-            "regCxl"
+            "regBl"
           ],
-          "subtables": []
+          "subtables": [
+            "regCxl"
+          ]
         }
       ],
       "actions": [],
@@ -9982,10 +10023,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -10475,10 +10517,11 @@
           ],
           "operands": [
             "regAl",
-            "regBl",
-            "regCxl"
+            "regBl"
           ],
-          "subtables": []
+          "subtables": [
+            "regCxl"
+          ]
         }
       ],
       "actions": [],
@@ -10616,10 +10659,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -10806,10 +10850,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -11125,10 +11170,11 @@
           "constraints": [],
           "operands": [
             "eregA",
-            "imm1623",
-            "packedimm12"
+            "imm1623"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -11503,10 +11549,11 @@
           ],
           "operands": [
             "regAl",
-            "regBl",
-            "regCxl"
+            "regBl"
           ],
-          "subtables": []
+          "subtables": [
+            "regCxl"
+          ]
         }
       ],
       "actions": [],
@@ -11761,10 +11808,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -11889,10 +11937,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -12014,10 +12063,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -12541,10 +12591,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "notpackedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "notpackedimm12"
+          ]
         }
       ],
       "actions": [],
@@ -13770,10 +13821,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "notpackedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "notpackedimm12"
+          ]
         }
       ],
       "actions": [
@@ -13846,10 +13898,11 @@
         {
           "constraints": [],
           "operands": [
-            "eregA",
-            "packedimm12"
+            "eregA"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -16103,10 +16156,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "WriteRegs"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -16159,10 +16212,10 @@
         },
         {
           "constraints": [],
-          "operands": [
+          "operands": [],
+          "subtables": [
             "ReadRegs"
-          ],
-          "subtables": []
+          ]
         }
       ],
       "actions": [],
@@ -21341,11 +21394,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -21565,11 +21619,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -21674,11 +21729,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -21892,11 +21948,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -22110,11 +22167,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -22219,11 +22277,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -22334,11 +22393,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -22449,11 +22509,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -22667,11 +22728,12 @@
         {
           "constraints": [],
           "operands": [
-            "packedimm12",
             "ifcnt",
             "elsecnt"
           ],
-          "subtables": []
+          "subtables": [
+            "packedimm12"
+          ]
         }
       ],
       "actions": [
@@ -26552,10 +26614,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "parainst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26603,10 +26665,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "parainst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26660,10 +26722,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "theninst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -26694,10 +26756,10 @@
                   "value": 0
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "theninst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26743,10 +26805,10 @@
                   "value": 0
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "theninst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26817,10 +26879,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "elseinst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26877,10 +26939,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "elseinst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -26945,10 +27007,10 @@
                   "value": 0
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "elseinst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -26984,10 +27046,10 @@
                   "value": 0
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "elseinst"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -28457,10 +28519,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "pshmapreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -28525,10 +28587,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "popmapreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -28593,10 +28655,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "popmapsreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -28743,13 +28805,14 @@
                 }
               ],
               "operands": [
+                "next"
+              ],
+              "subtables": [
                 "mregread",
                 "msep",
                 "pshmreg",
-                "next",
                 "pshmapregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -28778,11 +28841,11 @@
                   "value": 15
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "mregread",
                 "pshmreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -28810,10 +28873,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "pshmapregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -28876,13 +28939,14 @@
                 }
               ],
               "operands": [
+                "next"
+              ],
+              "subtables": [
                 "mregread",
                 "msep",
                 "popmreg",
-                "next",
                 "popmapregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -28911,11 +28975,11 @@
                   "value": 15
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "mregread",
                 "popmreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -28943,10 +29007,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "popmapregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29009,13 +29073,14 @@
                 }
               ],
               "operands": [
+                "next"
+              ],
+              "subtables": [
                 "msregread",
                 "msep",
                 "popmsreg",
-                "next",
                 "popmapsregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29047,12 +29112,12 @@
                   "value": 3
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "msep",
                 "msregread",
                 "popmsreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29080,10 +29145,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "popmapsregs"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29133,10 +29198,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "pshmapreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29172,10 +29237,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "popmapreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29224,12 +29289,13 @@
                 }
               ],
               "operands": [
+                "prev"
+              ],
+              "subtables": [
                 "msep",
                 "rlpshreg",
-                "prev",
                 "pshrl4"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29261,11 +29327,11 @@
                   "value": 4
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "msep",
                 "rlpshreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29293,10 +29359,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "pshrl4"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29352,12 +29418,13 @@
                 }
               ],
               "operands": [
+                "prev"
+              ],
+              "subtables": [
                 "msep",
                 "rlpopreg",
-                "prev",
                 "poprl4"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29389,11 +29456,11 @@
                   "value": 4
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "msep",
                 "rlpopreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29421,10 +29488,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "poprl4"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29480,12 +29547,13 @@
                 }
               ],
               "operands": [
+                "next"
+              ],
+              "subtables": [
                 "msep",
                 "rlpshreg",
-                "next",
                 "pshrl3"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29517,11 +29585,11 @@
                   "value": 3
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "msep",
                 "rlpshreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29549,10 +29617,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "pshrl3"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29608,12 +29676,13 @@
                 }
               ],
               "operands": [
+                "next"
+              ],
+              "subtables": [
                 "msep",
                 "rlpopreg",
-                "next",
                 "poprl3"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29645,11 +29714,11 @@
                   "value": 3
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "msep",
                 "rlpopreg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -29677,10 +29746,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "poprl3"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -29733,11 +29802,12 @@
             {
               "constraints": [],
               "operands": [
-                "pushreglist4",
                 "rets",
                 "ins0003"
               ],
-              "subtables": []
+              "subtables": [
+                "pushreglist4"
+              ]
             }
           ],
           "actions": [
@@ -29791,11 +29861,12 @@
             {
               "constraints": [],
               "operands": [
-                "popreglist4",
                 "pc",
                 "ins0003"
               ],
-              "subtables": []
+              "subtables": [
+                "popreglist4"
+              ]
             }
           ],
           "actions": [
@@ -30935,10 +31006,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "WriteReg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -31003,10 +31074,10 @@
                   "value": 1
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "ReadReg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -31153,13 +31224,14 @@
                 }
               ],
               "operands": [
+                "NextReg"
+              ],
+              "subtables": [
                 "RegInMap",
                 "RegSep",
                 "WriteCurrentReg",
-                "NextReg",
                 "WriteRegsMap"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -31188,11 +31260,11 @@
                   "value": 15
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "RegInMap",
                 "WriteCurrentReg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -31220,10 +31292,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "WriteRegsMap"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [
@@ -31286,13 +31358,14 @@
                 }
               ],
               "operands": [
+                "NextReg"
+              ],
+              "subtables": [
                 "RegInMap",
                 "RegSep",
                 "ReadCurrentReg",
-                "NextReg",
                 "ReadRegsMap"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -31321,11 +31394,11 @@
                   "value": 15
                 }
               ],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "RegInMap",
                 "ReadCurrentReg"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [],
@@ -31353,10 +31426,10 @@
           "segments": [
             {
               "constraints": [],
-              "operands": [
+              "operands": [],
+              "subtables": [
                 "ReadRegsMap"
-              ],
-              "subtables": []
+              ]
             }
           ],
           "actions": [

@@ -52,6 +52,24 @@ struct Compiled<'a> {
     /// spec, all on token fields in the stack and move categories.
     extra: Vec<(String, Cmp, i64)>,
     specificity: u32,
+    /// One guard per invoked subtable: the form matches only if at least one
+    /// of the subtable's productions can match.
+    guards: Vec<Guard>,
+}
+
+/// A subtable's alternatives, as (mask, value) per halfword.
+///
+/// Without these the decoder is too permissive, and silently so. A form
+/// whose only constraint on a halfword comes from a subtable — for instance
+/// `or [eregA+offset], #packedimm12`, whose halfword-1 bits are entirely
+/// described by `packedimm12` — would match any halfword at all, including
+/// ones for which the subtable has no production. SLEIGH rejects the form in
+/// that case; so must we. Observed consequence of getting this wrong: the
+/// encoding `0c ff 3f 02` decoded as a 4-byte `or` that Ghidra does not
+/// recognise at all, desynchronising the listing after it.
+struct Guard {
+    name: String,
+    alternatives: Vec<([u16; 3], [u16; 3])>,
 }
 
 impl Compiled<'_> {
@@ -130,10 +148,69 @@ impl<'a> Generator<'a> {
                 continue;
             }
 
+            // Subtable guards. A form's own constraints are often not enough
+            // to reject an encoding: `or [eregA+offset], #packedimm12`
+            // constrains halfword 1 only *through* the `packedimm12`
+            // subtable, which has no production for every bit pattern. A
+            // guard is the disjunction of that subtable's productions; if
+            // none of them match, SLEIGH does not recognise the encoding
+            // and neither do we.
+            let mut guards = Vec::new();
+            for seg in form.segments.iter() {
+                for name in &seg.subtables {
+                    let Some(st) = isa.subtable(name) else { continue };
+                    let mut alternatives = Vec::new();
+                    let mut trivial = false;
+                    for prod in &st.productions {
+                        let mut pm = [0u16; 3];
+                        let mut pv = [0u16; 3];
+                        for pseg in &prod.segments {
+                            for c in &pseg.constraints {
+                                if c.cmp != Cmp::Eq {
+                                    continue;
+                                }
+                                let Some(field) = isa.field(&c.field) else {
+                                    continue;
+                                };
+                                // Only token bits constrain an encoding;
+                                // context fields are carried by the stream.
+                                let Some(tok) = field.token else { continue };
+                                // No shift by the invocation segment: SLEIGH
+                                // field names already name their token, and
+                                // `instr2` *is* halfword 1. `packedimm12`
+                                // constrains `imm2427`, declared in `instr2`,
+                                // so it applies to halfword 1 however the
+                                // subtable is reached.
+                                if tok >= 3 {
+                                    continue;
+                                }
+                                let m = field.mask() as u16;
+                                pm[tok] |= m;
+                                pv[tok] |= ((c.value as u64) << field.lo) as u16 & m;
+                            }
+                        }
+                        if pm == [0, 0, 0] {
+                            // A production with no bit constraints always
+                            // matches, so the guard cannot reject anything.
+                            trivial = true;
+                            break;
+                        }
+                        alternatives.push((pm, pv));
+                    }
+                    if !trivial && !alternatives.is_empty() {
+                        guards.push(Guard {
+                            name: name.clone(),
+                            alternatives,
+                        });
+                    }
+                }
+            }
+
             let specificity = masks.iter().map(|m| m.count_ones()).sum::<u32>()
-                // A form with explicit range checks is more specific than an
-                // otherwise identical one without them.
-                + extra.len() as u32;
+                // A form with explicit range checks or subtable guards is
+                // more specific than an otherwise identical one without.
+                + extra.len() as u32
+                + guards.len() as u32;
 
             compiled.push(Compiled {
                 id: compiled.len(),
@@ -144,6 +221,7 @@ impl<'a> Generator<'a> {
                 values,
                 extra,
                 specificity,
+                guards,
             });
         }
 
@@ -388,6 +466,9 @@ impl<'a> Generator<'a> {
              pub values: [u16; 3],\n    \
              pub specificity: u16,\n    \
              pub extra: &'static [Extra],\n    \
+             /// One entry per invoked subtable. The form matches only if every\n    \
+             /// entry has at least one matching alternative.\n    \
+             pub guards: &'static [Guard],\n    \
              pub src: &'static str,\n}\n\n",
         );
         s.push_str(
@@ -398,6 +479,14 @@ impl<'a> Generator<'a> {
         );
         s.push_str(
             "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum ExtraCmp { Ne, Lt, Le, Gt, Ge }\n\n",
+        );
+        s.push_str(
+            "/// An invoked subtable's alternatives. At least one must match, or the\n\
+             /// enclosing form does not match either -- SLEIGH will not select a form\n\
+             /// whose subtable has no applicable production.\n\
+             #[derive(Clone, Copy, Debug)]\npub struct Guard {\n    \
+             pub name: &'static str,\n    \
+             pub alternatives: &'static [([u16; 3], [u16; 3])],\n}\n\n",
         );
 
         let _ = writeln!(s, "pub static FORMS: [FormDef; {}] = [", self.compiled.len());
@@ -422,6 +511,27 @@ impl<'a> Generator<'a> {
                     ))
                 })
                 .collect();
+            let guards: Vec<String> = c
+                .guards
+                .iter()
+                .map(|g| {
+                    let alts: Vec<String> = g
+                        .alternatives
+                        .iter()
+                        .map(|(m, v)| {
+                            format!(
+                                "([{:#06x},{:#06x},{:#06x}],[{:#06x},{:#06x},{:#06x}])",
+                                m[0], m[1], m[2], v[0], v[1], v[2]
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "Guard {{ name: {:?}, alternatives: &[{}] }}",
+                        g.name,
+                        alts.join(", ")
+                    )
+                })
+                .collect();
             let _ = writeln!(
                 s,
                 "    // [{}] group {} — {}",
@@ -429,13 +539,14 @@ impl<'a> Generator<'a> {
             );
             let _ = writeln!(
                 s,
-                "    FormDef {{ mnemonic: {:?}, len: {}, masks: [{:#06x}, {:#06x}, {:#06x}], values: [{:#06x}, {:#06x}, {:#06x}], specificity: {}, extra: &[{}], src: {:?} }},",
+                "    FormDef {{ mnemonic: {:?}, len: {}, masks: [{:#06x}, {:#06x}, {:#06x}], values: [{:#06x}, {:#06x}, {:#06x}], specificity: {}, extra: &[{}], guards: &[{}], src: {:?} }},",
                 c.form.mnemonic,
                 c.len,
                 c.masks[0], c.masks[1], c.masks[2],
                 c.values[0], c.values[1], c.values[2],
                 c.specificity,
                 extras.join(", "),
+                guards.join(", "),
                 c.form.src.to_string(),
             );
         }

@@ -252,7 +252,12 @@ mod tests {
         // Recorded so the gap cannot quietly close up again: if someone
         // "optimises" the table back to the agreeing-forms rule, this fails.
         assert_eq!(pi32v2_isa::LEN_SOUND, 54);
-        assert_eq!(pi32v2_isa::LEN_RESOLVED_UNSOUND, 220);
+        // 221, not 220: adding subtable guards (see `FormDef::guards`)
+        // disqualifies candidate forms, so one more high byte now has all
+        // its surviving candidates agreeing on a length. That makes the
+        // unsound rule look *better* while remaining just as unsound --
+        // exactly the kind of drift this test exists to make visible.
+        assert_eq!(pi32v2_isa::LEN_RESOLVED_UNSOUND, 221);
         let zeros = pi32v2_isa::LEN_BY_HIGH_BYTE.iter().filter(|&&v| v == 0).count();
         assert_eq!(zeros, 256 - pi32v2_isa::LEN_SOUND);
     }

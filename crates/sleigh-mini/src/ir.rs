@@ -268,23 +268,41 @@ impl Isa {
     /// Instruction length in bytes, accounting for halfwords contributed by
     /// invoked subtables.
     ///
-    /// This is the correctness-critical quantity: the cross-check compares
-    /// instruction *boundaries*, so a wrong length here desynchronises an
-    /// entire listing. A subtable invoked at segment `i` whose productions
-    /// span `n` halfwords extends the form to at least `i + n`.
+    /// This is the correctness-critical quantity. The cross-check compares
+    /// instruction *boundaries*, so a wrong length here does not produce one
+    /// bad line — it desynchronises every line after it. A subtable invoked
+    /// at segment `i` whose productions span `n` halfwords extends the form
+    /// to at least `i + n`.
     pub fn resolved_len(&self, form: &Form) -> usize {
+        self.resolved_len_guarded(form, &mut Vec::new())
+    }
+
+    /// The recursion needs a guard: SLEIGH expresses register-list expansion
+    /// as a *self-referential* subtable, so `pshmapregs` invokes
+    /// `pshmapregs`. Following that naively does not terminate.
+    ///
+    /// A recursive production cannot widen the instruction — the recursion
+    /// walks a bitmap within halfwords the pattern already claims — so
+    /// re-entering a subtable contributes nothing and is cut off.
+    fn resolved_len_guarded(&self, form: &Form, active: &mut Vec<String>) -> usize {
         let mut halfwords = form.segments.len();
         for (i, seg) in form.segments.iter().enumerate() {
             for name in &seg.subtables {
-                if let Some(st) = self.subtable(name) {
-                    let span = st
-                        .productions
-                        .iter()
-                        .map(|p| self.resolved_len(p) / 2)
-                        .max()
-                        .unwrap_or(1);
-                    halfwords = halfwords.max(i + span);
+                if active.iter().any(|a| a == name) {
+                    continue;
                 }
+                let Some(st) = self.subtable(name) else {
+                    continue;
+                };
+                active.push(name.clone());
+                let span = st
+                    .productions
+                    .iter()
+                    .map(|p| self.resolved_len_guarded(p, active) / 2)
+                    .max()
+                    .unwrap_or(1);
+                active.pop();
+                halfwords = halfwords.max(i + span);
             }
         }
         halfwords * 2
