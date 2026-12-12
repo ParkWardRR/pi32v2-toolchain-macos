@@ -41,6 +41,12 @@ pub use pi32v2_isa::SPEC_COMMIT;
 /// pi32v2 instructions are two-byte aligned (`define alignment = 2`).
 pub const ALIGNMENT: u32 = 2;
 
+/// Whether this build decodes through the NEON paths or the scalar ones.
+///
+/// Both produce identical output — that is asserted by the equivalence tests
+/// in [`bulk`] — so this is for reporting, not for behaviour.
+pub const NEON: bool = cfg!(all(target_arch = "aarch64", feature = "simd"));
+
 /// The instruction group, decoded from the `prefix` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Group {

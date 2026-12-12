@@ -5,6 +5,7 @@ members = [
     "crates/sleigh-mini",
     "crates/pi32v2-isa",
     "crates/pi32v2-dis",
+    "crates/pi32v2-cli",
 ]
 
 [workspace.package]

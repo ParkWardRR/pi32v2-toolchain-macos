@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-cli"
+description = "pi32d — disassemble pi32v2 code natively"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pi32v2-dis = { path = "../pi32v2-dis", version = "0.1.0" }
+pi32v2-isa = { path = "../pi32v2-isa", version = "0.1.0" }
+
+[[bin]]
+name = "pi32d"
+path = "src/main.rs"
