@@ -3,6 +3,12 @@ pi32v2-verify/
 *.o
 *.bin
 
+# ...but reproducers are evidence and must be in the repository. The
+# spec-defect registry cites them by path, and a test fails if a cited file
+# is missing -- which is how the blanket *.bin rule above was caught
+# silently excluding them.
+!tests/corpus/*.bin
+
 # Rust
 /target/
 **/*.rs.bk

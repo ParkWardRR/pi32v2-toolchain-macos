@@ -32,6 +32,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Not preinstalled on the macOS runner images, unlike Linux.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          # Nothing to cache: pi32v2ctl has zero third-party dependencies,
+          # so there is no go.sum, and pointing the cache at a file that
+          # does not exist is an error rather than a no-op.
+          cache: false
+
       - name: Toolchain versions
         run: |
           rustc --version
@@ -99,6 +108,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Confirm the committed reproducers are present
+        # The spec-defect registry cites files under tests/corpus/ as its
+        # evidence, and a blanket *.bin rule in .gitignore once excluded them
+        # from the repository without anyone noticing. A Go test checks this
+        # too; this step makes the cause obvious when it fails.
+        run: |
+          test -s tests/corpus/spec-overmatch-ff0c.bin \
+            || { echo "a cited reproducer is missing from the checkout"; exit 1; }
 
       - name: Rust tests
         # The same agreement tests, with NEON unavailable, so the scalar
