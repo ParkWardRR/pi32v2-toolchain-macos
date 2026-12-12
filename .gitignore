@@ -1,4 +1,20 @@
-# scratch from verify.sh (it defaults outside the repo, but just in case)
+# scratch from the cross-check (it defaults outside the repo, but just in case)
 pi32v2-verify/
 *.o
 *.bin
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Go
+/go/bin/
+pi32v2ctl
+
+# Metal
+*.air
+*.metallib
+
+# the fuzzer's working corpus; interesting cases are committed by hand
+# into tests/corpus/
+/fuzz-out/
