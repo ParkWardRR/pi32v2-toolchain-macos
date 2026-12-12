@@ -258,7 +258,10 @@ mod tests {
         // unsound rule look *better* while remaining just as unsound --
         // exactly the kind of drift this test exists to make visible.
         assert_eq!(pi32v2_isa::LEN_RESOLVED_UNSOUND, 221);
-        let zeros = pi32v2_isa::LEN_BY_HIGH_BYTE.iter().filter(|&&v| v == 0).count();
+        let zeros = pi32v2_isa::LEN_BY_HIGH_BYTE
+            .iter()
+            .filter(|&&v| v == 0)
+            .count();
         assert_eq!(zeros, 256 - pi32v2_isa::LEN_SOUND);
     }
 
@@ -283,8 +286,7 @@ mod tests {
         // most-specific-first.
         for g in 0..8usize {
             for bucket in 0..pi32v2_isa::BUCKET_COUNT {
-                let (start, count) =
-                    pi32v2_isa::CAND_SPANS[g * pi32v2_isa::BUCKET_COUNT + bucket];
+                let (start, count) = pi32v2_isa::CAND_SPANS[g * pi32v2_isa::BUCKET_COUNT + bucket];
                 let (start, count) = (start as usize, count as usize);
                 if count == 0 {
                     continue;
@@ -308,10 +310,10 @@ mod tests {
             for b in noise(4096, seed).chunks_exact(2) {
                 let hw0 = u16::from_le_bytes([b[0], b[1]]);
                 let g = crate::Group::from_prefix(hw0);
-                let bucket = ((hw0 >> pi32v2_isa::BUCKET_LO)
-                    & ((1 << pi32v2_isa::BUCKET_BITS) - 1)) as usize;
-                let (start, count) = pi32v2_isa::CAND_SPANS
-                    [g.index as usize * pi32v2_isa::BUCKET_COUNT + bucket];
+                let bucket = ((hw0 >> pi32v2_isa::BUCKET_LO) & ((1 << pi32v2_isa::BUCKET_BITS) - 1))
+                    as usize;
+                let (start, count) =
+                    pi32v2_isa::CAND_SPANS[g.index as usize * pi32v2_isa::BUCKET_COUNT + bucket];
                 let (start, count) = (start as usize, count as usize);
                 assert_eq!(
                     crate::match_hw0(start, count, hw0),

@@ -1,41 +1,120 @@
 name: verify
 
-# Runs the cross-check on Linux, where a GitHub runner can install Ghidra.
-# The macOS arm64 path is verified by hand on real hardware; see the README's
-# "Supported hosts" table, which says so rather than implying CI covers it.
+# Two jobs, because the decoder has two code paths and only one of them is
+# Apple-specific.
+#
+#   macos-15 (arm64) is the real target: NEON intrinsics, the Metal sweep
+#   kernel, and the native arm64 binaries the README's supported-hosts table
+#   talks about. This is the job that can prove the whole thing works.
+#
+#   ubuntu-latest is not a supported host, and is not pretending to be. It is
+#   here because every NEON path has a scalar fallback, and on x86_64 those
+#   fallbacks are what run. Without this job the fallbacks are only ever
+#   exercised by the agreement tests on a machine where NEON is available.
+#
+# A note on build hosts: this repository's own policy is to run builds on the
+# `fucina` Linux host. The Apple-silicon work here is explicitly exempt --
+# NEON, Metal and macOS arm64 binaries cannot be built there -- and the Linux
+# job needs no self-hosted capacity, so both run on GitHub's runners.
+
 on:
   push:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  cross-check:
+  apple:
+    name: macOS arm64 (NEON + Metal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          go version
+          clang --version | head -1
+
+      - name: Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Rust lints
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --release --all
+
+      - name: Go formatting
+        working-directory: go
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "not gofmt-clean:"; echo "$out"; exit 1; fi
+
+      - name: Go vet and tests
+        working-directory: go
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        run: |
+          cargo build --release
+          (cd go && go build -o ../pi32v2ctl ./cmd/pi32v2ctl)
+
+      - name: Confirm NEON is actually compiled in
+        # A silent fallback to the scalar path on the one host where the
+        # vector path is the point would make this job prove the wrong thing.
+        run: |
+          ./target/release/pi32d --spec | tee /tmp/spec.txt
+          grep -q 'neon paths *enabled' /tmp/spec.txt \
+            || { echo "NEON disabled on an arm64 runner"; exit 1; }
+
+      - name: Encoding-space sweep, GPU against CPU
+        # A sub-range, because a GitHub macOS runner is virtualised and may
+        # have no usable Metal device; the subcommand falls back to the CPU
+        # sweep and still checks the Rust implementation end to end.
+        run: ./pi32v2ctl sweep -lo 0xff00 -hi 0xff80
+
+      - name: Install the vendor toolchain
+        run: ./pi32v2ctl setup
+
+      - name: Report what is installed
+        run: ./pi32v2ctl doctor
+
+      - name: Cross-check against llvm-objdump
+        run: ./pi32v2ctl verify
+
+      - name: Differential fuzz
+        # Small by CI standards. The campaigns that find things are run by
+        # hand at -n 1200 and up; this is here to catch a regression that
+        # breaks everything, not to go looking.
+        run: ./pi32v2ctl fuzz -n 40 -seed 1
+
+  scalar:
+    name: Linux x86_64 (scalar fallbacks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Shell syntax
-        run: bash -n setup.sh && bash -n verify.sh
+      - name: Rust tests
+        # The same agreement tests, with NEON unavailable, so the scalar
+        # implementations are the ones under test.
+        run: cargo test --release --all
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Install Ghidra
+      - name: Confirm NEON is genuinely absent
+        # Otherwise this job would silently duplicate the macOS one.
         run: |
-          set -eux
-          V=11.2.1
-          B=20241105
-          curl -fsSL -o ghidra.zip \
-            "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${V}_build/ghidra_${V}_PUBLIC_${B}.zip"
-          unzip -q ghidra.zip -d "$HOME"
-          echo "GHIDRA_PREFIX=$HOME/ghidra_${V}_PUBLIC" >> "$GITHUB_ENV"
+          cargo build --release -p pi32v2-cli
+          ./target/release/pi32d --spec | tee /tmp/spec.txt
+          grep -q 'neon paths *scalar' /tmp/spec.txt \
+            || { echo "expected the scalar path on x86_64"; exit 1; }
 
-      - name: Setup toolchain + module
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./setup.sh
-
-      - name: Cross-check
-        run: ./verify.sh
+      - name: Go vet and tests
+        working-directory: go
+        run: |
+          go vet ./...
+          go test ./...

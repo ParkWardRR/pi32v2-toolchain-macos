@@ -80,7 +80,10 @@ pub fn summarize(isa: &Isa) -> String {
         "forms {}  subtables {} ({} productions)\n",
         isa.forms.len(),
         isa.subtables.len(),
-        isa.subtables.iter().map(|s| s.productions.len()).sum::<usize>()
+        isa.subtables
+            .iter()
+            .map(|s| s.productions.len())
+            .sum::<usize>()
     ));
     out.push_str("instruction length distribution:\n");
     for (len, n) in &by_len {

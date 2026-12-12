@@ -24,16 +24,17 @@
     non_snake_case,
     clippy::identity_op,
     clippy::erasing_op,
-    clippy::unusual_byte_groupings
+    clippy::unusual_byte_groupings,
+    clippy::double_parens
 )]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/decode_tables.rs"));
 }
 
 pub use generated::{
-    ATTACH, BUCKETS, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, Extra, ExtraCmp, FORMS, FormDef,
-    CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND,
-    Guard, SPEC_COMMIT, render,
+    ATTACH, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, BUCKETS, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0,
+    Extra, ExtraCmp, FORMS, FormDef, Guard, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND,
+    SPEC_COMMIT, SPEC_SOURCES, SpecSource, render,
 };
 
 /// Where a rendered instruction's text is written.
@@ -184,8 +185,8 @@ mod tests {
 
     #[test]
     fn buckets_are_ordered_most_specific_first() {
-        for g in 0..8 {
-            for bucket in BUCKETS[g].iter() {
+        for (g, group) in BUCKETS.iter().enumerate() {
+            for bucket in group.iter() {
                 let mut last = u16::MAX;
                 for &id in bucket.iter() {
                     let s = FORMS[id as usize].specificity;

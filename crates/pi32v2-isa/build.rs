@@ -158,7 +158,9 @@ impl<'a> Generator<'a> {
             let mut guards = Vec::new();
             for seg in form.segments.iter() {
                 for name in &seg.subtables {
-                    let Some(st) = isa.subtable(name) else { continue };
+                    let Some(st) = isa.subtable(name) else {
+                        continue;
+                    };
                     let mut alternatives = Vec::new();
                     let mut trivial = false;
                     for prod in &st.productions {
@@ -353,10 +355,7 @@ impl<'a> Generator<'a> {
             }
             // Unconditional given the high byte: constrains nothing else.
             let has_unconditional = consistent.iter().any(|c| {
-                c.masks[0] & 0x00FF == 0
-                    && c.masks[1] == 0
-                    && c.masks[2] == 0
-                    && c.extra.is_empty()
+                c.masks[0] & 0x00FF == 0 && c.masks[1] == 0 && c.masks[2] == 0 && c.extra.is_empty()
             });
 
             if consistent.is_empty() {
@@ -424,11 +423,39 @@ impl<'a> Generator<'a> {
             p.sources.iter().map(|x| x.bytes).sum::<usize>()
         );
         s.push_str("//\n// ghidra-jieli is Apache-2.0; see NOTICE.md.\n\n");
+        let _ = writeln!(s, "pub const SPEC_COMMIT: &str = {:?};", p.commit);
+        // The per-file hashes, as data rather than as a comment. They let a
+        // Ghidra installation be checked against the exact specification
+        // these tables were generated from, with no network and no clone.
+        //
+        // This matters more than it looks. Every three-way comparison
+        // against Ghidra rests on the premise that Ghidra is reading the
+        // same specification; without these the premise is assumed. It was
+        // assumed once here, and the module turned out to be installed from
+        // an unrecorded revision -- byte-identical as it happened, but
+        // nobody had checked.
+        s.push_str(
+            "\n/// A specification source file these tables were generated from.\n\
+             #[derive(Clone, Copy, Debug)]\n\
+             pub struct SpecSource {\n\
+             \x20   pub file: &'static str,\n\
+             \x20   pub sha256: &'static str,\n\
+             \x20   pub bytes: usize,\n\
+             }\n\n",
+        );
         let _ = writeln!(
             s,
-            "pub const SPEC_COMMIT: &str = {:?};",
-            p.commit
+            "pub static SPEC_SOURCES: [SpecSource; {}] = [",
+            p.sources.len()
         );
+        for src in &p.sources {
+            let _ = writeln!(
+                s,
+                "    SpecSource {{ file: {:?}, sha256: {:?}, bytes: {} }},",
+                src.file, src.sha256, src.bytes
+            );
+        }
+        s.push_str("];\n\n");
         let _ = writeln!(s, "pub const BUCKET_LO: u32 = {BUCKET_LO};");
         let _ = writeln!(s, "pub const BUCKET_BITS: u32 = {BUCKET_BITS};");
         let _ = writeln!(s, "pub const BUCKET_COUNT: usize = {BUCKET_COUNT};\n");
@@ -489,7 +516,11 @@ impl<'a> Generator<'a> {
              pub alternatives: &'static [([u16; 3], [u16; 3])],\n}\n\n",
         );
 
-        let _ = writeln!(s, "pub static FORMS: [FormDef; {}] = [", self.compiled.len());
+        let _ = writeln!(
+            s,
+            "pub static FORMS: [FormDef; {}] = [",
+            self.compiled.len()
+        );
         for c in &self.compiled {
             let extras: Vec<String> = c
                 .extra
@@ -532,18 +563,18 @@ impl<'a> Generator<'a> {
                     )
                 })
                 .collect();
-            let _ = writeln!(
-                s,
-                "    // [{}] group {} — {}",
-                c.id, c.group, c.form.src
-            );
+            let _ = writeln!(s, "    // [{}] group {} — {}", c.id, c.group, c.form.src);
             let _ = writeln!(
                 s,
                 "    FormDef {{ mnemonic: {:?}, len: {}, masks: [{:#06x}, {:#06x}, {:#06x}], values: [{:#06x}, {:#06x}, {:#06x}], specificity: {}, extra: &[{}], guards: &[{}], src: {:?} }},",
                 c.form.mnemonic,
                 c.len,
-                c.masks[0], c.masks[1], c.masks[2],
-                c.values[0], c.values[1], c.values[2],
+                c.masks[0],
+                c.masks[1],
+                c.masks[2],
+                c.values[0],
+                c.values[1],
+                c.values[2],
                 c.specificity,
                 extras.join(", "),
                 guards.join(", "),
@@ -563,9 +594,12 @@ impl<'a> Generator<'a> {
         for c in &self.compiled {
             let bm = (c.masks[0] & bucket_mask) >> BUCKET_LO;
             let bv = (c.values[0] & bucket_mask) >> BUCKET_LO;
-            for idx in 0..BUCKET_COUNT {
+            // `idx` is the bucket's *value*, not merely its position: the
+            // test is whether that value is consistent with the form's
+            // halfword-0 constraint.
+            for (idx, slot) in per_group[c.group as usize].iter_mut().enumerate() {
                 if (idx as u16) & bm == bv {
-                    per_group[c.group as usize][idx].push(c.id as u16);
+                    slot.push(c.id as u16);
                 }
             }
         }
@@ -575,15 +609,11 @@ impl<'a> Generator<'a> {
             "/// Candidate form ids per (group, halfword-0 bits 4..=11), ordered\n\
              /// most-specific-first so the first match wins.\n",
         );
-        let _ = writeln!(
-            s,
-            "pub static BUCKETS: [[&[u16]; BUCKET_COUNT]; 8] = ["
-        );
-        for g in 0..8 {
+        let _ = writeln!(s, "pub static BUCKETS: [[&[u16]; BUCKET_COUNT]; 8] = [");
+        for (g, group) in per_group.iter().enumerate() {
             let _ = writeln!(s, "    // group {g}");
             s.push_str("    [");
-            for idx in 0..BUCKET_COUNT {
-                let ids = &per_group[g][idx];
+            for ids in group.iter() {
                 if ids.is_empty() {
                     s.push_str("&[],");
                 } else {
@@ -607,9 +637,8 @@ impl<'a> Generator<'a> {
         let mut m0: Vec<u16> = Vec::new();
         let mut v0: Vec<u16> = Vec::new();
         let mut spans: Vec<(u32, u16)> = Vec::with_capacity(8 * BUCKET_COUNT);
-        for g in 0..8 {
-            for idx in 0..BUCKET_COUNT {
-                let bucket = &per_group[g][idx];
+        for group in per_group.iter() {
+            for bucket in group.iter() {
                 let start = ids.len() as u32;
                 for &id in bucket {
                     let f = &self.compiled[id as usize];
@@ -730,17 +759,13 @@ impl<'a> Generator<'a> {
     }
 
     /// Emit a `let f_<name>` binding that extracts a field from `hw`.
-    fn bind_field(
-        &self,
-        s: &mut String,
-        ind: &str,
-        name: &str,
-        bound: &mut BTreeMap<String, ()>,
-    ) {
+    fn bind_field(&self, s: &mut String, ind: &str, name: &str, bound: &mut BTreeMap<String, ()>) {
         if bound.contains_key(name) {
             return;
         }
-        let Some(f) = self.isa.field(name) else { return };
+        let Some(f) = self.isa.field(name) else {
+            return;
+        };
         let Some(tok) = f.token else {
             // A context field: not derivable from the instruction's bits.
             return;
@@ -751,7 +776,10 @@ impl<'a> Generator<'a> {
         let value = if f.signed {
             // Sign-extend from `width` bits. `imm0001s` and friends are
             // declared signed in the spec and must not be read as unsigned.
-            format!("(((({raw} as i32) << {sh}) >> {sh}) as i64)", sh = 32 - width)
+            format!(
+                "(((({raw} as i32) << {sh}) >> {sh}) as i64)",
+                sh = 32 - width
+            )
         } else {
             format!("({raw} as i64)")
         };
@@ -803,7 +831,9 @@ impl<'a> Generator<'a> {
                     BinOp::Add => format!("({a}).wrapping_add({b})"),
                     BinOp::Sub => format!("({a}).wrapping_sub({b})"),
                     BinOp::Mul => format!("({a}).wrapping_mul({b})"),
-                    BinOp::Div => format!("(if ({b}) == 0 {{ 0 }} else {{ ({a}).wrapping_div({b}) }})"),
+                    BinOp::Div => {
+                        format!("(if ({b}) == 0 {{ 0 }} else {{ ({a}).wrapping_div({b}) }})")
+                    }
                     BinOp::Shl => format!("({a}).wrapping_shl((({b}) & 63) as u32)"),
                     BinOp::Shr => format!("({a}).wrapping_shr((({b}) & 63) as u32)"),
                     BinOp::And => format!("(({a}) & ({b}))"),
@@ -839,7 +869,10 @@ impl<'a> Generator<'a> {
         if !is_action_target {
             if let Some(f) = self.isa.field(name) {
                 if f.token.is_none() {
-                    let _ = writeln!(s, "{ind}// context field {name}: carried by the stream state");
+                    let _ = writeln!(
+                        s,
+                        "{ind}// context field {name}: carried by the stream state"
+                    );
                     return s;
                 }
             }

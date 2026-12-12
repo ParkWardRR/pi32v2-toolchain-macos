@@ -51,7 +51,9 @@ pub fn parse_actions(src_text: &str, src: &SrcRef) -> Result<Vec<Action>, String
         };
         let target = lhs.trim().to_string();
         if !is_ident(&target) {
-            return Err(format!("{src}: action target is not an identifier: {target}"));
+            return Err(format!(
+                "{src}: action target is not an identifier: {target}"
+            ));
         }
         let expr = parse_expr(rhs, src)?;
         out.push(Action {
@@ -137,8 +139,8 @@ fn lex(s: &str, src: &SrcRef) -> Result<Vec<Tok>, String> {
                     i += 1;
                 }
                 let text: String = b[start..i].iter().collect();
-                let v = parse_int(&text)
-                    .ok_or_else(|| format!("{src}: bad integer literal {text}"))?;
+                let v =
+                    parse_int(&text).ok_or_else(|| format!("{src}: bad integer literal {text}"))?;
                 out.push(Tok::Int(v));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -257,7 +259,12 @@ impl P<'_> {
 /// Evaluate an expression against a field-value lookup. Used by the
 /// reference decoder and by tests; the generated decoder emits straight-line
 /// Rust for the same expressions instead.
-pub fn eval(e: &Expr, inst_start: i64, inst_next: i64, lookup: &impl Fn(&str) -> Option<i64>) -> Option<i64> {
+pub fn eval(
+    e: &Expr,
+    inst_start: i64,
+    inst_next: i64,
+    lookup: &impl Fn(&str) -> Option<i64>,
+) -> Option<i64> {
     Some(match e {
         Expr::Int(v) => *v,
         Expr::Var(n) => lookup(n)?,
@@ -308,8 +315,7 @@ mod tests {
     }
 
     fn ev(text: &str, vars: &[(&str, i64)]) -> i64 {
-        let map: HashMap<String, i64> =
-            vars.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let map: HashMap<String, i64> = vars.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         let e = parse_expr(text, &src()).expect("parses");
         eval(&e, 0, 0, &|n| map.get(n).copied()).expect("evaluates")
     }
@@ -325,7 +331,10 @@ mod tests {
     fn real_imm8_assembly_from_arithops() {
         // :add regAl, #imm8 ... [ imm8 = (imm0305s << 5) | imm0812; ]
         assert_eq!(
-            ev("(imm0305s << 5) | imm0812", &[("imm0305s", 1), ("imm0812", 3)]),
+            ev(
+                "(imm0305s << 5) | imm0812",
+                &[("imm0305s", 1), ("imm0812", 3)]
+            ),
             35
         );
     }
@@ -334,7 +343,10 @@ mod tests {
     fn real_imm32_assembly_from_loadimm() {
         // :mov regA, #imm32 ... [ imm32 = imm1631 | (imm3247 << 16); ]
         assert_eq!(
-            ev("imm1631 | (imm3247 << 16)", &[("imm1631", 0x8000), ("imm3247", 0x01C0)]),
+            ev(
+                "imm1631 | (imm3247 << 16)",
+                &[("imm1631", 0x8000), ("imm3247", 0x01C0)]
+            ),
             0x01C0_8000
         );
     }
@@ -355,8 +367,14 @@ mod tests {
     #[test]
     fn real_movs_sign_extension_from_loadimm() {
         // [ imm8 = -(((0xe0 | imm0812) ^ 0xff) + 1); ]
-        assert_eq!(ev("-(((0xe0 | imm0812) ^ 0xff) + 1)", &[("imm0812", 0x1F)]), -1);
-        assert_eq!(ev("-(((0xe0 | imm0812) ^ 0xff) + 1)", &[("imm0812", 0x00)]), -32);
+        assert_eq!(
+            ev("-(((0xe0 | imm0812) ^ 0xff) + 1)", &[("imm0812", 0x1F)]),
+            -1
+        );
+        assert_eq!(
+            ev("-(((0xe0 | imm0812) ^ 0xff) + 1)", &[("imm0812", 0x00)]),
+            -32
+        );
     }
 
     #[test]
@@ -382,7 +400,10 @@ mod tests {
     fn xor_sits_between_or_and_and() {
         // a | b ^ c & d  ==  a | (b ^ (c & d))
         assert_eq!(
-            ev("a | b ^ c & d", &[("a", 0), ("b", 0b110), ("c", 0b011), ("d", 0b001)]),
+            ev(
+                "a | b ^ c & d",
+                &[("a", 0), ("b", 0b110), ("c", 0b011), ("d", 0b001)]
+            ),
             0b111
         );
     }

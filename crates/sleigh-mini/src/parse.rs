@@ -117,7 +117,10 @@ impl Parser {
             ("define endian", "decoder is little-endian by construction"),
             ("define alignment", "alignment is not a decode constraint"),
             ("define space", "address spaces are a p-code concern"),
-            ("define register", "register names come from attach variables"),
+            (
+                "define register",
+                "register names come from attach variables",
+            ),
             ("define pcodeop", "p-code semantics are not modelled"),
             ("define bitrange", "unused by this spec"),
             ("attach names", "unused by this spec"),
@@ -134,10 +137,10 @@ impl Parser {
         // ── an instruction form, or a subtable production ──────────────
         if let Some(rest) = t.strip_prefix(':') {
             // `:display is pattern ...` — a root instruction.
-            let form = self.form(rest, &line.src)?;
-            match form {
-                Some(f) => self.isa.forms.push(f),
-                None => {} // already recorded as skipped
+            // A `None` here is not an error: the form was recorded as
+            // skipped, with its reason, by `form`.
+            if let Some(f) = self.form(rest, &line.src)? {
+                self.isa.forms.push(f);
             }
             return Ok(());
         }
@@ -156,7 +159,11 @@ impl Parser {
             return Ok(());
         }
 
-        self.skip("unrecognised statement", t.chars().take(90).collect::<String>(), &line.src);
+        self.skip(
+            "unrecognised statement",
+            t.chars().take(90).collect::<String>(),
+            &line.src,
+        );
         Ok(())
     }
 
@@ -240,7 +247,11 @@ impl Parser {
     /// modelled (recorded in `skipped`).
     fn form(&mut self, rest: &str, src: &SrcRef) -> Result<Option<Form>, String> {
         let Some((display_src, after)) = split_is(rest) else {
-            self.skip("form without ' is '", rest.chars().take(90).collect::<String>(), src);
+            self.skip(
+                "form without ' is '",
+                rest.chars().take(90).collect::<String>(),
+                src,
+            );
             return Ok(None);
         };
 
@@ -616,7 +627,9 @@ pub fn parse_int(s: &str) -> Option<i64> {
 
 pub fn is_ident(s: &str) -> bool {
     !s.is_empty()
-        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -770,9 +783,12 @@ mod tests {
 
     #[test]
     fn parses_noflow_context_attribute() {
-        let fields =
-            parse_field_list("ifblock = (0,0) closebracket = (1,1) noflow thenbranch = (2,4)", None, &src())
-                .unwrap();
+        let fields = parse_field_list(
+            "ifblock = (0,0) closebracket = (1,1) noflow thenbranch = (2,4)",
+            None,
+            &src(),
+        )
+        .unwrap();
         assert!(!fields[0].noflow);
         assert!(fields[1].noflow);
         assert!(!fields[2].noflow, "noflow must not leak forward");

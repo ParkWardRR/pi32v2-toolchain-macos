@@ -34,6 +34,10 @@ usage:
       --hw0 <lo>:<hi>          sweep only this halfword-0 range
   pi32d --export-tables <f>    write the generated decode tables as a flat
                                binary, for the Metal sweep kernel
+  pi32d --sources              the SLEIGH source files these tables were
+                               generated from, with their SHA-256 hashes, so
+                               a Ghidra installation can be checked against
+                               the same specification
   pi32d --help
 
 The ISA tables are generated from Quarkslab's ghidra-jieli SLEIGH
@@ -58,6 +62,13 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--spec") {
         return spec();
+    }
+    if args.iter().any(|a| a == "--sources") {
+        println!("commit {}", pi32v2_isa::SPEC_COMMIT);
+        for s in pi32v2_isa::SPEC_SOURCES.iter() {
+            println!("{} {} {}", s.sha256, s.bytes, s.file);
+        }
+        return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--export-tables") {
         let path = args.get(i + 1).ok_or("--export-tables needs a path")?;
@@ -281,11 +292,7 @@ fn sweep_cmd(
              \x20 reporting upstream, and worth checking against Ghidra:\n\
              \x20   pi32v2ctl verify -bin <blob> -with-ghidra"
         )?;
-        writeln!(
-            out,
-            "\n    {:17}  {:>8}  {:>8}",
-            "bytes", "chosen", "also"
-        )?;
+        writeln!(out, "\n    {:17}  {:>8}  {:>8}", "bytes", "chosen", "also")?;
         for w in &result.witnesses {
             let b = w.bytes();
             writeln!(
@@ -360,7 +367,10 @@ fn parse_u32(s: &str) -> Option<u32> {
 fn spec() -> Result<(), String> {
     println!("spec commit     {}", pi32v2_dis::SPEC_COMMIT);
     println!("decodable forms {}", pi32v2_isa::FORMS.len());
-    println!("bucket index    {} buckets per group", pi32v2_isa::BUCKET_COUNT);
+    println!(
+        "bucket index    {} buckets per group",
+        pi32v2_isa::BUCKET_COUNT
+    );
     println!("candidates      {} entries", pi32v2_isa::CAND_IDS.len());
     println!(
         "sound length    {} of 256 high bytes ({} under the unsound rule)",
@@ -369,7 +379,11 @@ fn spec() -> Result<(), String> {
     );
     println!(
         "neon paths      {}",
-        if pi32v2_dis::NEON { "enabled" } else { "scalar" }
+        if pi32v2_dis::NEON {
+            "enabled"
+        } else {
+            "scalar"
+        }
     );
     Ok(())
 }
@@ -486,11 +500,7 @@ fn sync(code: &[u8], out: &mut impl Write) -> std::io::Result<()> {
             sorted[sorted.len() - 1]
         )?;
     }
-    writeln!(
-        out,
-        "never rejoined         {}",
-        total - rejoined.len()
-    )?;
+    writeln!(out, "never rejoined         {}", total - rejoined.len())?;
     Ok(())
 }
 

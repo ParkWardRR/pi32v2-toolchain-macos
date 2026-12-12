@@ -186,9 +186,9 @@ mod tests {
         let base = 9;
         let mut total_extras = 0usize;
         let mut total_guards = 0usize;
-        for i in 0..n_forms {
+        assert_eq!(n_forms, FORMS.len());
+        for (i, f) in FORMS.iter().enumerate() {
             let w = |k: usize| word(&b, base + i * FORM_WORDS + k);
-            let f = &FORMS[i];
             assert_eq!(w(0), f.masks[0] as u32, "form {i} mask0");
             assert_eq!(w(3), f.values[0] as u32, "form {i} value0");
             assert_eq!(w(6), f.len as u32, "form {i} len");

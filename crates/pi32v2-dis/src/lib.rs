@@ -29,13 +29,13 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use pi32v2_isa::{
-    BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, ExtraCmp,
-    FORMS, FormDef, Sink, TextSink,
+    BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, ExtraCmp, FORMS,
+    FormDef, Sink, TextSink,
 };
 
 pub mod bulk;
-pub mod sweep;
 pub mod stream;
+pub mod sweep;
 
 pub use pi32v2_isa::SPEC_COMMIT;
 
@@ -255,7 +255,7 @@ fn match_hw0(from: usize, len: usize, hw0: u16) -> Option<usize> {
         // SAFETY: NEON is architecturally guaranteed on aarch64, and the
         // routine reads only CAND_M0/CAND_V0 within `from .. from + len`,
         // which the caller derived from CAND_SPANS.
-        return unsafe { match_hw0_neon(from, len, hw0) };
+        unsafe { match_hw0_neon(from, len, hw0) }
     }
     #[cfg(not(all(target_arch = "aarch64", feature = "simd")))]
     match_hw0_scalar(from, len, hw0)
