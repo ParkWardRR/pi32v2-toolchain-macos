@@ -3,6 +3,8 @@
 resolver = "3"
 members = [
     "crates/sleigh-mini",
+    "crates/pi32v2-isa",
+    "crates/pi32v2-dis",
 ]
 
 [workspace.package]

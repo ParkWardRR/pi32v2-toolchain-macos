@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-dis"
+description = "A native pi32v2 disassembler: no JVM, no Ghidra, NEON-accelerated bulk sweeps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pi32v2-isa = { path = "../pi32v2-isa", version = "0.1.0" }
+
+[features]
+default = ["simd"]
+# NEON bulk paths on aarch64. Disabling them selects the scalar reference
+# implementation, which is also what every other architecture gets.
+simd = []

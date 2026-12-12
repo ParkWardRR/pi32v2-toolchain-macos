@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-isa"
+description = "Generated pi32v2 decode tables, derived from the ghidra-jieli SLEIGH spec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# The IR is committed so `cargo build` needs neither network nor Ghidra.
+include = ["src/**", "build.rs", "isa/**", "README.md"]
+
+# No runtime dependencies: everything here is generated static data.
+[dependencies]
+
+[build-dependencies]
+sleigh-mini = { path = "../sleigh-mini", version = "0.1.0" }
+serde_json = "1"
