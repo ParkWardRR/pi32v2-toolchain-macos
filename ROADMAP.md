@@ -1,0 +1,393 @@
+<!-- SPDX-License-Identifier: BlueOak-1.0.0 -->
+
+# Roadmap: a native pi32v2 disassembler in Rust, driven from Go, with no JVM
+
+This document is the analysis of where the repository stands, the case for
+rewriting it, and the plan that rewrite follows. It is written to be read
+before the code, and to stay honest about which parts of the plan are a real
+engineering win and which are decoration.
+
+---
+
+## 1. Where we are
+
+The repository as it stands is **three shell/Python/Java scripts and a C
+sample**, about 11 files:
+
+| File | Language | Role |
+|---|---|---|
+| `setup.sh` | bash | fetch + checksum + install both upstream tools |
+| `verify.sh` | bash + embedded Python | the cross-check |
+| `ghidra/DumpAsm.java` | **Java** | dump `addr\|bytes\|text` from Ghidra headless |
+| `samples/instruction-variety.c` | C | the test input |
+
+It works. `./verify.sh` reports **36/36 instruction boundaries agree**, and
+that number reproduces on Linux x64 in CI. The intellectual core — *don't
+trust a disassembler on an undocumented ISA, cross-check it against the
+vendor's own compiler on the same bytes* — is correct and worth keeping.
+
+### 1.1 What is actually wrong with it
+
+The problem is not the shell scripts. It is **what they have to drive**.
+
+```
+./verify.sh
+  ├─ pi32v2-clang -c           ~40 ms     native arm64, fine
+  ├─ llvm-objdump -d           ~10 ms     native arm64, fine
+  └─ analyzeHeadless ──────── ~4 400 ms   ← a JVM, a Ghidra project,
+       (JVM + Ghidra 12.2)                  an import, an analysis pass,
+                                            and a project deletion,
+                                            to decode 72 bytes
+```
+
+Measured on this machine (M4, 10 cores): **4.5 s wall for 72 bytes of
+`.text`.** Essentially all of it is JVM startup and Ghidra project
+scaffolding. The disassembly itself is microseconds of work.
+
+That single fact drives everything below:
+
+1. **It does not scale to real firmware.** The whole point is to read
+   firmware images — hundreds of kilobytes to megabytes. The current design
+   pays Ghidra project overhead and then runs a single-threaded Java
+   instruction walk. You cannot sweep an 8 MB image interactively.
+2. **It cannot be a library.** `DumpAsm.java` only exists inside Ghidra's
+   classloader. Nothing else can call the decoder — not an editor, not a
+   loader, not a fuzzer, not CI.
+3. **The dependency is enormous and non-hermetic.** A ~400 MB Ghidra install
+   plus a JDK, installed by `brew install --cask ghidra`, written into
+   `/opt/homebrew/opt/ghidra/libexec` — the script even warns it "may need
+   sudo" to drop a processor module into another package's directory. That is
+   a mutation of a Homebrew-managed tree that `brew upgrade` will silently
+   revert.
+4. **Three languages for one 150-line job.** bash orchestrating Python
+   orchestrating Java, with data passed as grepped-and-sed'd log lines:
+   `grep "DumpAsm.java> GHIDRA|" | sed 's/.*DumpAsm.java> //'`. The
+   comparison is a Python heredoc with two regexes. Every layer is a place
+   for a quoting bug.
+5. **`|| true` on the extraction.** `verify.sh:94` ends the grep pipeline
+   with `|| true`, so a change in Ghidra's log format degrades to "decoded
+   nothing" rather than a clear error about the log format.
+
+### 1.2 What is worth preserving
+
+Three things, and the rewrite must not lose them:
+
+- **The cross-check philosophy.** Two independently-derived decoders, same
+  bytes, compare *boundaries* — not mnemonic spelling, which would be a
+  tautology. This is the good idea in the repo.
+- **Supply-chain discipline.** Pinned release, SHA-256 verified *before*
+  extraction, refuse to extract if `SHA256SUMS` is absent. Keep all of it.
+- **The gotchas.** The Ghidra path constraints documented in `docs/GOTCHAS.md`
+  cost somebody an afternoon. They stay documented even once the code no
+  longer trips over them.
+
+### 1.3 The thing nobody noticed: the ISA is already written down
+
+`ghidra-jieli` ships the pi32v2 ISA as **~105 KB of SLEIGH source** —
+`pi32v2.slaspec` plus eleven `pi32v2_ins_*.sinc` files. Not a compiled blob:
+readable, auditable text.
+
+```
+326  instruction forms      (lines beginning ':')
+ 60  subtables
+215  forms spanning multiple 16-bit tokens  (the ';' operator)
+ 88  forms with a disassembly-action block  ([ imm8 = (imm0305s << 5) | ... ])
+```
+
+Each form is a declarative triple of *constraint*, *field extraction*, and
+*display*:
+
+```sleigh
+:add regAl, #imm8 is group=1 & ins0607=3 & regAl & imm0305s & imm0812
+[ imm8 = (imm0305s << 5) | imm0812; ]
+{ regAl = regAl + imm8; }
+  └──────────── p-code semantics: a disassembler does not need this ────┘
+```
+
+A disassembler needs the first three parts and can discard the `{...}`
+semantics entirely. **That makes the ISA mechanically portable.** We are not
+reverse-engineering a chip; we are transliterating a spec that Quarkslab
+already wrote, and we can keep transliterating it as they update it.
+
+This is the single most important finding of the analysis. It turns "write a
+pi32v2 disassembler" from a multi-month RE project into a compiler-for-a-
+small-DSL project, and it means the result stays honest: it is *derived from*
+the SLEIGH spec, so when it disagrees with llvm-objdump the disagreement is
+still meaningful evidence about the ISA rather than a bug in our guesswork.
+
+---
+
+## 2. Where we are going
+
+```mermaid
+flowchart TD
+    subgraph build["build time (once)"]
+        SL["pi32v2.slaspec<br/>+ 11 .sinc files<br/>105 KB SLEIGH"]
+        SM["sleigh-mini<br/>Rust parser"]
+        IR["isa.json<br/>declarative IR"]
+        CG["codegen"]
+        RS["decode_tables.rs"]
+        SL --> SM --> IR --> CG --> RS
+    end
+
+    subgraph run["run time"]
+        RS --> DIS["pi32v2-dis<br/>Rust, no_std-able"]
+        DIS --> NEON["NEON bulk paths"]
+        DIS --> CLI["pi32d binary"]
+        DIS --> FFI["C ABI / cdylib"]
+    end
+
+    subgraph check["cross-check"]
+        CLI --> X["pi32v2ctl verify<br/>Go"]
+        LLVM["llvm-objdump"] --> X
+        GH["Ghidra<br/>(optional 3rd opinion)"] -.-> X
+        X --> V{"boundaries<br/>agree?"}
+    end
+
+    style SL fill:#8250df,color:#fff
+    style DIS fill:#dea584,color:#000
+    style CLI fill:#dea584,color:#000
+    style X fill:#00add8,color:#fff
+    style GH fill:#b42318,color:#fff,stroke-dasharray: 5 5
+    style V fill:#1a7f37,color:#fff
+```
+
+### 2.1 Language choices, and the honest reason for each
+
+The request was Rust, Go, Metal and NEON. Three of those four are a clear
+win and one is mostly not. Taking them in order:
+
+**Rust — the decoder core.** Correct choice, and not for fashion reasons.
+A disassembler is exactly the workload Rust is good at: dense integer
+bit-manipulation over a byte buffer, zero allocation on the hot path, a
+single `&[u8]` in and a packed struct out. It gives us
+
+- no runtime, no GC pause, no 4.5 s startup — a cold `pi32d` process should
+  be sub-millisecond;
+- `#![no_std]`-compatible core, so the same decoder can be linked into a
+  loader, an editor plugin, or a `cdylib` with a C ABI;
+- `std::arch::aarch64` intrinsics for the NEON work, which is where the bulk
+  speed comes from;
+- a build script, so the SLEIGH→Rust codegen runs as part of `cargo build`
+  and cannot drift from the spec it was generated from.
+
+**Go — the CLI and orchestration.** This replaces `setup.sh` +
+`verify.sh` + the embedded Python. Go is the right tool here, not Rust,
+because this layer is almost entirely *process orchestration, HTTP
+downloads, checksum verification and concurrent subprocess management* —
+Go's standard library covers all of that with no dependencies at all
+(`net/http`, `crypto/sha256`, `archive/tar`, `os/exec`, goroutines). It
+compiles to one static binary per platform, so the "needs `gh` CLI,
+needs `python3`, needs bash" dependency list collapses to nothing. A
+`go.mod` with zero third-party requires is a supply-chain statement in a
+repo that already cares about supply chain.
+
+**NEON — a real win, on one specific thing.** Not on decoding a single
+instruction; that is already a handful of cycles. The win is **bulk
+boundary resolution over a whole firmware image**. Instruction length on
+pi32v2 is a function of a small number of bits in the first 16-bit word
+(the `prefix` field at bits 13–15, plus a few opcode bits), so the length
+of *every* candidate instruction in a megabyte can be computed branchlessly
+and 8-at-a-time with `vqtbl1q_u8` table lookups. Likewise hex formatting
+of output, which genuinely dominates when you dump a million lines.
+Concretely useful for: linear sweep of a whole image, "try every start
+offset" code-discovery, and the differential fuzzer. This is measured in
+§4, not assumed.
+
+**Metal — honest answer: not for disassembling a file.** Dispatching a
+GPU kernel costs tens of microseconds and a buffer round-trip. Decoding a
+1 MB `.text` on one NEON-assisted core is faster than the dispatch
+overhead alone. Shipping "GPU-accelerated disassembly" would be a benchmark
+lie.
+
+There *is* one job in this project that is genuinely, embarrassingly
+parallel and GPU-shaped: **exhaustive encoding-space sweeps.** "For every
+one of the 2³² possible 32-bit encodings, does this ISA form match, and
+what length does it claim?" is a pure function of an integer index with no
+memory dependencies — the ideal GPU workload. That gives us two things
+nobody has for this chip:
+
+- an **ISA coverage map**: exactly which fraction of the encoding space the
+  SLEIGH spec decodes at all, and which holes are undefined;
+- a **divergence candidate list**: encodings where our decoder's claimed
+  length differs from what a length-only model of llvm-objdump predicts,
+  mined from the whole space rather than from whatever a C sample happened
+  to emit.
+
+So Metal ships, scoped to `pi32d sweep`, and the README will say plainly
+that it is for ISA-space analysis and not for disassembling your firmware.
+That is the difference between using the GPU and name-dropping it.
+
+**Java — removed from the required path.** Ghidra stops being a dependency
+and becomes an *optional third opinion* (`verify --with-ghidra`). This is
+deliberate rather than vindictive: it keeps the original cross-check
+available for anyone who wants it, while making `git clone && build && test`
+work with no JVM, no 400 MB cask, and no writing into Homebrew's tree.
+
+### 2.2 Does the cross-check still mean anything?
+
+This deserves confronting head-on, because it is the one way the rewrite
+could quietly destroy the repository's value.
+
+The current check is *Ghidra's SLEIGH* vs *LLVM*. Two independent
+derivations: Quarkslab reverse-engineered the ISA; JieLi's LLVM fork has
+vendor-internal knowledge. Agreement between them is real evidence.
+
+The new check is *our Rust decoder* vs *LLVM*. Our decoder is **generated
+from** the SLEIGH spec — so is it still independent of Ghidra? Yes, and the
+independence that matters is preserved: the Rust decoder inherits
+Quarkslab's *ISA knowledge* but not their *implementation*. The lineage is
+still "RE'd-by-Quarkslab" against "vendor's own compiler", which is the axis
+the test was always measuring. What we lose is cross-checking Ghidra's
+SLEIGH *engine* (its pattern matcher, its context machinery) — a real but
+different and much less interesting property.
+
+What we gain is worth more: the check goes from 36 instructions out of one C
+file to **millions of encodings**, because it now runs in milliseconds
+instead of seconds. A cross-check you can run on the whole encoding space is
+a stronger instrument than one you run on 72 bytes. And keeping
+`--with-ghidra` means the three-way check is still one flag away, for
+exactly the cases where the SLEIGH engine itself is in question.
+
+---
+
+## 3. The plan
+
+Nine phases. Each one ends somewhere committable and testable.
+
+### Phase 1 — `sleigh-mini`: parse the spec *(task #2)*
+
+A Rust crate that reads `pi32v2.slaspec` and its includes and emits a
+declarative IR. It implements the subset of SLEIGH that a disassembler
+needs and **refuses loudly** on anything outside that subset, so an upstream
+change cannot be silently half-understood.
+
+Must handle: `@include`, `@define` macros, `define token` with signed/
+unsigned bitfields, `attach variables`, constraint expressions
+(`=`, `!=`, `<`, `>`, `&`, `|`), the `;` token-concatenation operator,
+disassembly-action blocks with their small integer expression language, and
+display sections with their literal/operand mix. Must skip: the `{...}`
+p-code semantic bodies, `macro` definitions, `define pcodeop`.
+
+*Deliverable:* `isa.json`, 326 forms + 60 subtables, plus a report of
+anything unparsed.
+
+### Phase 2 — codegen: IR → Rust decode tables *(task #3)*
+
+A `build.rs` turns the IR into Rust. Dispatch is a two-level jump: the
+3-bit `prefix` field selects a group, then a generated `match` on the
+discriminating opcode bits selects the form. Operand extraction becomes
+inlined shifts and masks; `attach variables` becomes a `&'static [&str]`
+lookup; disassembly actions become straight-line integer expressions.
+
+*Deliverable:* `decode_tables.rs`, generated, never hand-edited, with the
+spec's source line in a comment on every arm for auditability.
+
+### Phase 3 — the stateful constructs *(task #4)*
+
+Four things in this ISA are not a pure function of the instruction's own
+bytes, and SLEIGH expresses them with its context register. They get
+hand-written, because an imperative language says them far more clearly than
+SLEIGH's recursive-subtable encoding does:
+
+| Construct | SLEIGH mechanism | In Rust |
+|---|---|---|
+| push/pop register lists | 16-way recursive subtable driven by `counter`/`bitset` | `for i in 0..16 { if map & (1<<i) { … } }` |
+| `if/then/else` blocks | `thenbranch`/`elsebranch` counts pushed forward with `globalset` | a small state machine over the instruction stream, emitting `}` / `} else {` |
+| repeat blocks | `reploop`/`replen` context | loop-extent tracking |
+| parallel execution | `prefix=6` remaps group to 0; `prefix=7` + `ins1112=0b10` | a flag on the decode, group override |
+
+Note for correctness: of these, only the parallel-prefix remap can change an
+instruction's *length*. Brackets and reg-lists affect display only — which
+is why boundary agreement is testable independently of them.
+
+### Phase 4 — NEON bulk paths *(task #5)*
+
+Scalar decode first, correct and tested; then the SIMD path, with the scalar
+one kept as the reference oracle in tests. Both must produce identical
+output on every input, enforced by a property test.
+
+- `lengths_neon`: 8 candidate lengths per iteration via `vqtbl1q_u8`.
+- `format_hex_neon`: vectorized byte→hex for listing output.
+- `scan_targets_neon`: find branch/call opcodes to seed recursive descent.
+
+Gated behind `#[cfg(target_arch = "aarch64")]` with a scalar fallback, so
+Linux x64 CI still builds and still cross-checks.
+
+### Phase 5 — Metal sweep *(task #6)*
+
+A compute kernel over the encoding space, producing the coverage map and
+divergence candidates described in §2.1. Optional feature; absent Metal the
+same sweep runs on CPU threads, slower.
+
+### Phase 6 — `pi32v2ctl` in Go *(task #7)*
+
+Subcommands: `setup` (fetch, verify SHA-256 before extraction, install),
+`verify` (the differential cross-check, `--with-ghidra` optional),
+`doctor` (what is installed, what is missing), `bench`. Zero third-party
+dependencies. Replaces `setup.sh`, `verify.sh`, the Python heredoc and the
+`gh`/`python3` requirements.
+
+### Phase 7 — tests and differential fuzzing *(task #8)*
+
+- unit tests per instruction category, from the spec's own comments;
+- golden test: the existing 36-instruction sample, byte-for-byte;
+- **differential fuzz against `llvm-objdump`** — the headline test, and the
+  one that makes this trustworthy at a scale the old design could not reach;
+- scalar-vs-NEON equivalence property test;
+- round-trip through the C sample so CI still proves the original claim.
+
+### Phase 8 — release v0.1.0 *(task #9)*
+
+Tag, build artifacts for macOS arm64 (and whatever else builds clean), with
+the cross-check result reproduced in the release notes rather than asserted.
+
+### Phase 9 — documentation
+
+Rewrite `README.md` for the new architecture; keep `docs/GOTCHAS.md` (the
+Ghidra gotchas remain true for the optional path, and gain company);
+`NOTICE.md` must now also attribute the SLEIGH spec as the *source of the
+ISA data we generate from*, which is a stronger attribution claim than
+"a tool we install" and needs to be stated precisely.
+
+---
+
+## 4. How success is measured
+
+Not by "it's in Rust now". By these, all of which are checked in Phase 7–8
+and reported with real numbers:
+
+| | Now | Target |
+|---|---|---|
+| Decode 72 B `.text` | 4 500 ms | < 5 ms end-to-end |
+| Decode 1 MB firmware | not practical | < 100 ms |
+| Required dependencies | JDK + Ghidra 400 MB + bash + python3 + gh | one static binary |
+| Writes into Homebrew's tree | yes, "may need sudo" | no |
+| Callable as a library | no | yes, Rust + C ABI |
+| Encodings cross-checked | 36 | millions |
+| Boundary agreement | 36/36 | must stay 100 % on every sample, and hold across the fuzz corpus |
+
+The last row is the one that can fail honestly. If the Rust decoder and
+llvm-objdump disagree on some encoding the old 36-instruction sample never
+reached, that is a *finding* — about the SLEIGH spec, or about LLVM, or about
+our transliteration — and the roadmap's position is that it gets reported
+with the encoding that triggered it, not smoothed over.
+
+---
+
+## 5. Risks
+
+**The SLEIGH subset is bigger than it looks.** 60 subtables include recursive
+ones. *Mitigation:* `sleigh-mini` fails loudly on unknown constructs rather
+than guessing; the hairy four are hand-written by design (Phase 3).
+
+**Divergence from llvm-objdump on untested encodings.** Fully expected, and
+the point. *Mitigation:* it is a reported finding, with the triggering bytes,
+and the fuzzer's corpus is committed so it reproduces.
+
+**Upstream SLEIGH changes.** Quarkslab may update the spec. *Mitigation:*
+regeneration is a `cargo build`; CI pins the upstream commit and a drift
+check reports when the spec moved.
+
+**Metal being decorative.** Addressed by scoping it to the one workload where
+the GPU genuinely wins, and saying so in the README (§2.1).
