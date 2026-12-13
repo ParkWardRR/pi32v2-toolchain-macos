@@ -74,6 +74,23 @@ For the optional third opinion, install the SLEIGH module at the same pinned com
 ./pi32v2ctl verify -with-ghidra            # llvm-objdump vs pi32d vs Ghidra
 ```
 
+## The instruction set at a glance
+
+There is no public documentation for this ISA, so here is the shape of it — the encoding, the dispatch, and one real instruction taken apart.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/pi32v2-encoding-dark.svg">
+  <img alt="How a pi32v2 instruction is decoded. An instruction is one, two or three 16-bit halfwords. Halfword 0 is always present and its top three bits are the prefix field; the remaining 13 bits are opcode and operand fields whose meaning depends on the group. Halfword 1 appears in 4- and 6-byte forms: 213 of the 326 forms have one and 112 constrain it. Halfword 2 appears only in 6-byte forms and not one form in the specification constrains it, which is what makes the exhaustive sweep of halfwords 0 and 1 cover the whole decision space. The prefix selects one of eight groups: prefixes 0 to 5 map to the group of the same number, prefix 6 maps to group 0 flagged parallel, and prefix 7 maps to group 7. Form counts per group are 77, 10, 4, 4, 7, 4, 1 and 215; group 6 is unreachable because nothing ever assigns it. Worked example: the bytes c1 ff 00 80 c0 01 are halfwords 0xffc1, 0x8000 and 0x01c0; the prefix is binary 111, so group 7, and halfwords 1 and 2 form the immediate, decoding to mov r1 with the constant 0x1c08000 across 6 bytes, byte-identical to llvm-objdump." src="docs/img/pi32v2-encoding-light.svg">
+</picture>
+
+Three things in that picture are worth saying in words, because they drive the rest of this repository:
+
+- **Width is not in a length field.** It falls out of which form matches, and forms of 2, 4 and 6 bytes share the same opcode space. That is why [`verify`](#what-verify-proves) compares *boundaries* rather than text — guess a width wrong and every instruction after it is fiction.
+- **Halfword 2 is never constrained.** So the 2³² combinations of halfwords 0 and 1 are the ISA's entire decision space, and [the sweep](#the-exhaustive-sweep) is exhaustive rather than a sample. A test fails loudly if upstream ever adds a form that breaks this.
+- **Group 6 has exactly one form, and nothing can select it.** The `parainst` table assigns `group=0` for prefix 6 and never 6 — [filed upstream](#findings-for-upstream) as issue #4.
+
+The counts come from the committed IR, so they move when the pinned specification does.
+
 ## Architecture
 
 ```mermaid
@@ -378,6 +395,7 @@ ghidra/DumpAsm.java           the only Java left: the optional third opinion
 tests/corpus/                 committed reproducers, with a README each
 samples/instruction-variety.c arithmetic, shifts, compares, branches,
                               loads/stores, 64-bit multiply, lockset/lockclr
+docs/img/                     the encoding diagram, light and dark
 docs/GOTCHAS.md               the things that cost an afternoon
 docs/SPEC-COVERAGE.md         how complete the specification is, measured
 docs/UPSTREAM-FINDINGS.md     the five findings as filed upstream, with

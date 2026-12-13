@@ -1,0 +1,120 @@
+<!-- SPDX-License-Identifier: BlueOak-1.0.0 -->
+<!-- Generated. Form counts are measured from the committed IR at
+     crates/pi32v2-isa/isa/pi32v2.isa.json (ghidra-jieli e1bd070);
+     the worked example is real pi32d output. Re-measure before editing. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="1074" viewBox="0 0 1040 1074" role="img" aria-label="How a pi32v2 instruction is decoded: a stream of 16-bit halfwords whose top three bits select one of eight instruction groups.">
+<style>
+:root{--surface:#ffffff;--plane:#f9f9f9;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--ring:rgba(11,11,11,0.10);--blue:#257de0;--aqua:#00b894;--crit:#dc3c3d;--ok_text:#006c10;--cell:#f2f6fd;--cell_ink:#191919;--dead:#f4f4f4;--on_fill:#ffffff;}
+</style>
+<rect x="0" y="0" width="1040" height="1074" rx="0" fill="var(--surface)"/>
+<text x="40" y="56" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="27" fill="var(--ink)" font-weight="700">How a pi32v2 instruction is decoded</text>
+<text x="40" y="84" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" fill="var(--ink2)">326 instruction forms, transliterated from the ghidra-jieli SLEIGH specification. 2, 4 or 6 bytes wide.</text>
+<circle cx="51" cy="131" r="11" fill="var(--blue)"/>
+<text x="51" y="136" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" fill="var(--on_fill)" font-weight="700" text-anchor="middle">1</text>
+<text x="72" y="136" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" fill="var(--ink)" font-weight="600">An instruction is one, two or three 16-bit halfwords</text>
+<text x="174.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">15</text>
+<text x="226.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">14</text>
+<text x="278.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">13</text>
+<text x="330.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">12</text>
+<text x="382.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">11</text>
+<text x="434.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">10</text>
+<text x="486.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">9</text>
+<text x="538.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">8</text>
+<text x="590.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">7</text>
+<text x="642.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">6</text>
+<text x="694.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">5</text>
+<text x="746.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">4</text>
+<text x="798.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">3</text>
+<text x="850.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">2</text>
+<text x="902.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">1</text>
+<text x="954.0" y="162" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="var(--ink2)" text-anchor="middle">0</text>
+<text x="134" y="199" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">halfword 0</text>
+<rect x="150" y="172" width="152" height="42" rx="5" fill="var(--blue)" stroke="var(--ring)" stroke-width="1"/>
+<text x="226.0" y="199" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14.5" fill="var(--on_fill)" font-weight="600" text-anchor="middle">prefix</text>
+<rect x="306" y="172" width="672" height="42" rx="5" fill="var(--cell)" stroke="var(--ring)" stroke-width="1"/>
+<text x="642.0" y="199" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14.5" fill="var(--cell_ink)" text-anchor="middle">opcode and operand fields — meaning depends on the group</text>
+<text x="978" y="234" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">always present · the only halfword a 2-byte form has</text>
+<text x="134" y="281" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">halfword 1</text>
+<rect x="150" y="254" width="828" height="42" rx="5" fill="var(--cell)" stroke="var(--ring)" stroke-width="1"/>
+<text x="564.0" y="281" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14.5" fill="var(--cell_ink)" text-anchor="middle">opcode continuation, operands, addressing mode</text>
+<text x="978" y="316" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">4- and 6-byte forms · 213 of the 326 forms have one, 112 constrain it</text>
+<text x="134" y="363" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">halfword 2</text>
+<rect x="150" y="336" width="828" height="42" rx="5" fill="var(--dead)" stroke="var(--ring)" stroke-width="1"/>
+<text x="564.0" y="363" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14.5" fill="var(--ink2)" text-anchor="middle">immediate data only</text>
+<text x="978" y="398" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">6-byte forms only · not one form in the specification constrains it</text>
+<rect x="150" y="412" width="828" height="46" rx="5" fill="var(--plane)" stroke="var(--ring)" stroke-width="1"/>
+<rect x="150" y="412" width="4" height="46" rx="2" fill="var(--aqua)"/>
+<text x="168" y="432" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13.5" fill="var(--ink)">Because halfword 2 is never constrained, the 2³² combinations of halfwords 0 and 1 are the entire decision space —</text>
+<text x="168" y="449" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13.5" fill="var(--ink2)">which is what lets pi32v2ctl sweep be exhaustive rather than a sample. A test fails loudly if upstream ever adds one.</text>
+<circle cx="51" cy="499" r="11" fill="var(--blue)"/>
+<text x="51" y="504" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" fill="var(--on_fill)" font-weight="700" text-anchor="middle">2</text>
+<text x="72" y="504" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" fill="var(--ink)" font-weight="600">The top three bits select one of eight groups</text>
+<rect x="40" y="528" width="224" height="34" rx="5" fill="var(--plane)" stroke="var(--ring)" stroke-width="1"/>
+<text x="52" y="550" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">prefix 0–5</text>
+<text x="252" y="550" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">group = prefix</text>
+<rect x="276" y="528" width="224" height="34" rx="5" fill="var(--plane)" stroke="var(--ring)" stroke-width="1"/>
+<text x="288" y="550" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">prefix 6</text>
+<text x="488" y="550" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">group 0, parallel</text>
+<rect x="512" y="528" width="224" height="34" rx="5" fill="var(--plane)" stroke="var(--ring)" stroke-width="1"/>
+<text x="524" y="550" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">prefix 7</text>
+<text x="724" y="550" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">group 7</text>
+<text x="752" y="542" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--ink2)">set by the parainst table,</text>
+<text x="752" y="558" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--ink2)">not read straight off the bits</text>
+<text x="40" y="580" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" fill="var(--ink2)" font-weight="600">group</text>
+<text x="196" y="580" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" fill="var(--ink2)" font-weight="600">forms</text>
+<text x="504" y="580" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" fill="var(--ink2)" font-weight="600">what it holds</text>
+<text x="86" y="605" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">0</text>
+<rect x="196" y="593" width="83" height="16" rx="4" fill="var(--blue)"/>
+<text x="289" y="606" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">77</text>
+<text x="504" y="606" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">arithmetic, loads/stores, stack, moves</text>
+<text x="86" y="635" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">1</text>
+<rect x="196" y="623" width="11" height="16" rx="4" fill="var(--blue)"/>
+<text x="217" y="636" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">10</text>
+<text x="504" y="636" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">bit ops, stack, load-immediate</text>
+<text x="86" y="665" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">2</text>
+<rect x="196" y="653" width="4" height="16" rx="4" fill="var(--blue)"/>
+<text x="210" y="666" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">4</text>
+<text x="504" y="666" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">jz / jnz, byte load/store</text>
+<text x="86" y="695" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">3</text>
+<rect x="196" y="683" width="4" height="16" rx="4" fill="var(--blue)"/>
+<text x="210" y="696" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">4</text>
+<text x="504" y="696" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">halfword and word load/store</text>
+<text x="86" y="725" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">4</text>
+<rect x="196" y="713" width="8" height="16" rx="4" fill="var(--blue)"/>
+<text x="214" y="726" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">7</text>
+<text x="504" y="726" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">goto, call, rep</text>
+<text x="86" y="755" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">5</text>
+<rect x="196" y="743" width="4" height="16" rx="4" fill="var(--blue)"/>
+<text x="210" y="756" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">4</text>
+<text x="504" y="756" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">shifts and rotates</text>
+<text x="86" y="785" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">6</text>
+<rect x="196" y="773" width="3" height="16" rx="4" fill="var(--crit)"/>
+<text x="209" y="786" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">1</text>
+<text x="239" y="786" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--crit)" font-weight="600">⚠ unreachable</text>
+<text x="504" y="786" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--crit)">nothing ever assigns group 6</text>
+<text x="86" y="815" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="var(--ink)" font-weight="600" text-anchor="end">7</text>
+<rect x="196" y="803" width="232" height="16" rx="4" fill="var(--blue)"/>
+<text x="438" y="816" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="var(--ink)" font-weight="600">215</text>
+<text x="504" y="816" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)">the extended block: branches, loads/stores, logic, arithmetic</text>
+<circle cx="51" cy="859" r="11" fill="var(--blue)"/>
+<text x="51" y="864" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="14" fill="var(--on_fill)" font-weight="700" text-anchor="middle">3</text>
+<text x="72" y="864" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="17" fill="var(--ink)" font-weight="600">A worked example, straight out of the cross-check</text>
+<rect x="40" y="886" width="960" height="112" rx="5" fill="var(--plane)" stroke="var(--ring)" stroke-width="1"/>
+<text x="60" y="912" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--ink2)">in memory</text>
+<text x="164" y="912" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="16" fill="var(--ink)" font-weight="600">c1 ff</text>
+<text x="240" y="912" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="16" fill="var(--ink)" font-weight="600">00 80</text>
+<text x="316" y="912" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="16" fill="var(--ink)" font-weight="600">c0 01</text>
+<text x="60" y="938" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--ink2)">as halfwords</text>
+<text x="164" y="938" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="var(--ink2)">0xffc1</text>
+<text x="240" y="938" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="var(--ink2)">0x8000</text>
+<text x="316" y="938" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="var(--ink2)">0x01c0</text>
+<text x="60" y="968" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13.5" fill="var(--ink)" font-weight="600">prefix = 0b111 = 7</text>
+<text x="210" y="968" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13.5" fill="var(--ink2)">→  group 7</text>
+<text x="312" y="968" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13.5" fill="var(--ink2)">→  halfwords 1 and 2 are the immediate: 0x01c0 « 16 | 0x8000</text>
+<text x="980" y="926" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="19" fill="var(--ink)" font-weight="600" text-anchor="end">mov r1, #0x1c08000</text>
+<text x="980" y="950" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" fill="var(--ink2)" text-anchor="end">6 bytes</text>
+<text x="980" y="972" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5" fill="var(--ok_text)" font-weight="600" text-anchor="end">✓ byte-identical to llvm-objdump</text>
+<line x1="40" y1="1014" x2="1000" y2="1014" stroke="var(--grid)" stroke-width="1"/>
+<text x="40" y="1040" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" fill="var(--ink2)">Counts measured from the committed IR at ghidra-jieli e1bd070; 322 of the 326 forms are directly decodable.</text>
+<text x="1000" y="1040" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" fill="var(--ink2)" text-anchor="end">pi32v2-toolchain-macos</text>
+</svg>
