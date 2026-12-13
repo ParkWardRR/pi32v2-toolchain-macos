@@ -64,9 +64,10 @@ How each finding stands against the PR:
 |---|---|
 | 1, 1b — `packedimm12` | **untouched.** The PR does not modify any `packedimm12:` or `notpackedimm12:` production. |
 | 2 — `0xff__` width | **partly fixed, partly worsened.** 4 of the 16 are fixed (`0xff0a`, `0xff0c`, `0xff2c`, `0xff2d` — `0c ff 00 00 00 00` now reads `jg r0,#0x0,…` at 6 bytes, confirmed in Ghidra). 12 remain, and 16 new ones appear at `0xff40`–`0xff4f`, the same shape with `xor [r#+#], #` over `if (r# ?? r#) goto`. Net 16 → 28. |
-| 3 — double-word displacement | not examined against the PR. |
+| 3 — double-word displacement | **already fixed, and the fix is right.** The PR arrives at the identical `imm11s` expression independently; with its spec compiled into Ghidra, Ghidra matches the vendor on every case including the signed boundary. What neither `main` nor the PR has is ten of the block's fourteen renderings — [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5). |
 | 4 — 6,249 missing opcodes | **94% closed.** 6,249 → 357 opcodes. Of the blocks my own derived layer had to work hardest for, the PR already specifies the register lists (`lmia`, `smia`, `smdb`, `push.c`, `pop`) and the vector compares (`simd_all16v_ddd` and siblings), both confirmed against the vendor in Ghidra. |
 | 5 — unreachable parallel form | **half fixed.** The PR removes the duplicate `delayslot(1)`, which is the second half of the finding. The form is still at `group=6`, so it is still unreachable. |
+| 6 — `iff` constructors | not applicable: finding 6 *is* a defect in the PR, and does not exist in `main`. |
 
 The third row of the first table deserves a caveat: "spec decodes, vendor
 rejects" is much weaker evidence than the other direction. `llvm-mc` refusing an

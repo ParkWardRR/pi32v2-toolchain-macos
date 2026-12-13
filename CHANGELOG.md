@@ -15,6 +15,40 @@ disagreements and over-matches, which no derived form can reach.
 
 ### Added
 
+- **An encoding diagram** ([`docs/img/`](docs/img/), shown in the README) —
+  the halfword layout, the prefix-to-group dispatch and one real instruction
+  taken apart. pi32v2 has no public documentation, so the one thing a reader
+  cannot look up anywhere is the shape of an instruction. Every figure in it is
+  measured from the committed IR rather than drawn to look right; the worked
+  example is `pi32d`'s own output for `c1 ff 00 80 c0 01`, chosen because
+  halfwords 1 and 2 combine into the immediate `0x1c08000` and so *show*
+  halfword 2 being pure data instead of asserting it. Light and dark variants
+  behind a `<picture>`.
+
+- **[`docs/ISA-COMPARISON.md`](docs/ISA-COMPARISON.md)** — where pi32v2 sits
+  among Thumb-2, Blackfin, MSP430, SH-2, RV32IMC, AArch64 and x86-64, written
+  to answer "which of my instincts transfer and which mislead" rather than
+  "is it ARM". The centrepiece is verified rather than asserted: pi32v2's
+  twelve-bit packed immediate is ARM's `ThumbExpandImm`, and all four splat
+  cases agree exactly — measured here at halfword 0 `0xe0e0` with payload
+  `0xAB`, and read off LLVM's `getT2SOImmValSplatVal`, which cites ARM ARM
+  A6.3.2. Recognising that progression is what made finding 1 findable.
+
+  Provenance is kept explicit throughout, because the two halves of the
+  comparison have very different standing: every pi32v2 figure is measured
+  against the vendor toolchain with a command to reproduce it, while the other
+  ISAs come from their manuals. Primary-source verification was attempted and
+  mostly failed — vendor PDFs would not yield text — so the four claims that
+  were machine-verified are listed with URLs and the rest are marked as not
+  re-verified. Two hunches did not survive and are absent as claims: Blackfin's
+  register file is R0–R7 plus P0–P5 rather than a flat sixteen, and the
+  `reti`/`rete`/`retx`/`rets` naming could not be sourced.
+
+  New measurements made for it: mean instruction length **2.685 bytes** over
+  the 148,464-instruction fuzz corpus, and opcode-space utilisation of
+  **74.15%** of halfword-0 values under the specification alone, **83.23%**
+  with the derived layer.
+
 - **Two gotchas from using this toolchain on a real firmware trace**
   ([`docs/GOTCHAS.md`](docs/GOTCHAS.md)). First, a recipe for disassembling a
   raw firmware window **at its true load address** — `.incbin` plus an `ld.lld`

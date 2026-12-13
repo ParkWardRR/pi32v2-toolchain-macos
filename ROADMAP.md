@@ -416,8 +416,9 @@ upstream; see [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
 
 ### Phases beyond the plan
 
-Three pieces of work came after the nine phases, each because the one before it
-raised a question it could not answer.
+Four pieces of work came after the nine phases, each because the one before it
+raised a question it could not answer. The last of them reverses a decision this
+plan made explicitly, which is the most interesting kind.
 
 **The sweep answered more than it was scoped for.** Phase 5 was a coverage map.
 It also settled whether the specification determines every instruction width, or
@@ -447,8 +448,28 @@ absent rather than guessed. These forms are *not* the specification, so they liv
 in a separate table behind `--pure-sleigh`, and a test over all 65,536 halfword-0
 values checks that they never change an answer the specification already has.
 
+**The p-code semantics, after all.** Phase 1 above is unambiguous: *"Must skip:
+the `{...}` p-code semantic bodies, `macro` definitions, `define pcodeop`."*
+That was right for a disassembler and is quoted in §1.3 as the reason the ISA is
+mechanically portable — a disassembler needs the constraint, the field
+extraction and the display, and nothing else. A consumer that has to *execute*
+an instruction needs exactly the part that was thrown away, so `sleigh-mini` now
+parses it: 481 constructors, 434 of them with semantics, 839 statements, with
+macros expanded and kept beside their expansions so the expansion can be
+audited.
+
+The discipline is the same one that made the original parser trustworthy —
+what is modelled is what this specification actually uses, measured rather
+than assumed, and anything outside that set is an error rather than a guess.
+The semantic expression type is deliberately *not* shared with the
+disassembly-action type, because actions are evaluated once at decode time over
+integers while semantics are evaluated at run time over machine state, and
+sharing the type is how a decode-time constant ends up read as a run-time
+register. Decoding is untouched, and the pure path re-measures at 88.0976% with
+35,703 gap probes, identical to before.
+
 The plan's instinct in §2.2 — that the cross-check's value is in the *axis* it
-measures, RE'd-by-Quarkslab against the vendor's own tools — is what all three
+measures, RE'd-by-Quarkslab against the vendor's own tools — is what all four
 rest on. None of them would mean anything if the vendor assembler were not
 standing in for documentation that does not exist.
 

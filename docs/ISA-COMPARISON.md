@@ -236,8 +236,16 @@ That last row is the one that matters. The best available community
 specification is missing thousands of opcodes the vendor's own tools know
 about, including stack-relative and post-increment loads and stores — among the
 most common things a compiler emits. An open upstream pull request closes 94%
-of that gap, and this repository reconstructs forms for the rest by
-interrogating the assembler directly.
+of that gap, and this repository reconstructs forms for all but 16 of the
+remainder by interrogating the assembler directly.
+
+The same asymmetry applies to *semantics*, not just to encodings. For every
+other ISA here, the vendor publishes what each instruction does, and usually
+ships a simulator. For pi32v2 the only machine-readable account of behaviour is
+the p-code in the community SLEIGH specification — which this repository now
+extracts into its IR (323 of 326 forms, 839 statements), and which carries at
+least one defect that disagrees with its own disassembly, in
+`notpackedimm12`.
 
 So the honest comparison is not "pi32v2 has N instructions versus ARM's M". It
 is: **for every other ISA in this document you can look the answer up, and for

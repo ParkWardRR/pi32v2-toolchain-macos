@@ -116,7 +116,7 @@ flowchart TD
 
 | crate / tool | language | what it does |
 |---|---|---|
-| `sleigh-mini` | Rust | parses the SLEIGH subset a disassembler needs: tokens, fields, `attach variables`, context, patterns, subtables, disassembly actions |
+| `sleigh-mini` | Rust | parses the SLEIGH subset a disassembler needs — tokens, fields, `attach variables`, context, patterns, subtables, disassembly actions — and, since the IR grew a consumer that needs them, the `{ … }` p-code semantics as well: 323 of the 326 forms, 839 statements. The decoder ignores them |
 | `pi32v2-isa` | Rust | `build.rs` turns the IR into decode tables, a bucket index, and one render arm per form, each carrying its SLEIGH source line |
 | `pi32v2-dis` | Rust | the decoder: group dispatch, bucketed candidate match (NEON), subtable guards, if/else block framing, the exhaustive sweep |
 | `pi32d` | Rust | the CLI: listing, `--xcheck`, `--stats`, `--sync`, `--bench`, `--sweep` |
@@ -259,7 +259,7 @@ Metal is kept out of the Rust build — `clang` compiles the driver on demand �
 
 ## Findings for upstream
 
-Things this work turned up in the SLEIGH specification. All are upstream observations, not bugs in this repository; `pi32d` reproduces the specification faithfully in each case, which is the point. **All five have been filed**, each with a reproducer and a measurement; the full write-ups, suggested patches and the evidence behind them are in [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
+Things this work turned up in the SLEIGH specification. All are upstream observations, not bugs in this repository; `pi32d` reproduces the specification faithfully in each case, which is the point. **All six have been filed**, each with a reproducer and a measurement; the full write-ups, suggested patches and the evidence behind them are in [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
 
 | finding | filed as |
 |---|---|
@@ -268,9 +268,10 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 | double-word load/store displacements | fields identified; already fixed in PR #1, so the remaining ten unspecified renderings went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
 | the coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not a new issue — PR #1 closes 94% of it |
 | the unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
+| PR #1's two `iff` constructors are unreachable | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7671536475) |
 
 > [!IMPORTANT]
-> **Measured against the open pull request, not only against `main`.** [PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and unmerged, and it more than doubles the form count — 326 to 838. Filing anything against `main` without saying so would be reporting work somebody has already done. Its branch was extracted into the same IR, `pi32d` rebuilt from it, and the same probe set re-run: agreement 88.10% → **91.74%**, coverage gap 6,249 → **357** opcodes, while width disagreements go 16 → **28** and the spec-decodes-vendor-rejects count rises. Of the five findings, one is untouched by it, one half-fixed, one already fixed, one 94% closed, and one partly fixed and partly worsened.
+> **Measured against the open pull request, not only against `main`.** [PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and unmerged, and it more than doubles the form count — 326 to 838. Filing anything against `main` without saying so would be reporting work somebody has already done. Its branch was extracted into the same IR, `pi32d` rebuilt from it, and the same probe set re-run: agreement 88.10% → **91.74%**, coverage gap 6,249 → **357** opcodes, while width disagreements go 16 → **28** and the spec-decodes-vendor-rejects count rises. Of the five findings against `main`, one is untouched by it, one half-fixed, one already fixed, one 94% closed, and one partly fixed and partly worsened. The sixth finding is a defect in the PR itself and does not exist in `main`.
 
 | finding | detail |
 |---|---|
@@ -371,7 +372,8 @@ table being empty.
 - Every form in
   [`crates/pi32v2-isa/extensions/derived.ext`](crates/pi32v2-isa/extensions/derived.ext)
   carries the encoding it was derived from, what the oracle said about that
-  encoding, and how many random encodings its rendering was checked against.
+  encoding, and how many encodings its rendering was checked against — random
+  draws plus every field driven to all-clear and all-set.
 
 ## Supported hosts
 
@@ -399,7 +401,8 @@ This installs a **compiler**, which will run with your privileges over every fil
 ## Layout
 
 ```
-crates/sleigh-mini/           SLEIGH-subset parser → IR
+crates/sleigh-mini/           SLEIGH-subset parser → IR, including the p-code
+                              semantics the decoder does not use
 crates/pi32v2-isa/            build.rs codegen; committed IR under isa/
 crates/pi32v2-isa/extensions/ derived.ext — forms the specification lacks,
                               reconstructed and verified, with the evidence
@@ -437,8 +440,8 @@ NOTICE.md                     upstream attribution and licences
 ## Testing
 
 ```sh
-cargo test --release            # 130 tests
-(cd go && go test ./...)        # 103 tests
+cargo test --release            # 143 tests
+(cd go && go test ./...)        # 111 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl fuzz -n 500         # differential fuzz
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU
@@ -463,7 +466,8 @@ Tests worth knowing about, because they encode things that were wrong at some po
 Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most time:
 
 - **`git rev-parse HEAD` in a directory that is not a checkout walks up** and cheerfully reports an enclosing repository's commit. This made an unverified Ghidra module look verified; the check now hashes file contents.
-- **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first.
+- **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first — and if you reassemble them with `.byte`, the result lands at address 0, so every `call` and `goto` resolves against 0 and no target means anything. Fine for a boundary comparison, useless for *reading* firmware; place the window at its real load address with a linker script instead.
+- **A compressed firmware member answers a string search with silence**, which is indistinguishable from the string being absent. JieLi marks them with flags bit `0x40`. This one produced a confidently wrong published conclusion before it was caught: enumerate members, check the flag, search the decoded form.
 - **Ghidra rejects paths with a dot-prefixed element** and resolves script bundles through a real path, so `/tmp` on macOS fails with what reads like a Java compile error.
 - **A raw-binary import isn't disassembled** — the analyzer marks nothing as code.
 
