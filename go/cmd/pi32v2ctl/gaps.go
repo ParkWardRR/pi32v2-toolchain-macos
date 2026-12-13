@@ -127,6 +127,8 @@ func cmdGaps(args []string) error {
 	jsonOut := fs.String("json", "", "write the full findings to this file as JSON")
 	top := fs.Int("top", 40, "how many findings to print (0 = all)")
 	widthsOnly := fs.Bool("width-only", false, "report only width disagreements")
+	dump := fs.Bool("dump", false, "print every probe's two verdicts, agreements included")
+	fill1 := fs.String("fill", "", "probe only this halfword-1 value (hex), instead of the sample")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -148,6 +150,13 @@ func cmdGaps(args []string) error {
 	lo, hi, fills, exhaustive, err := gapPlan(*hw0spec, *deep)
 	if err != nil {
 		return err
+	}
+	if *fill1 != "" {
+		v, perr := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(*fill1, "0x"), "0X"), 16, 16)
+		if perr != nil {
+			return fmt.Errorf("bad -fill value %q", *fill1)
+		}
+		fills, exhaustive = []uint16{uint16(v)}, false
 	}
 
 	fmt.Printf("==> specification coverage: SLEIGH vs llvm-mc, over the opcode space\n")
@@ -176,6 +185,18 @@ func cmdGaps(args []string) error {
 	if len(vendor) != len(probes) || len(spec) != len(probes) {
 		return fmt.Errorf("verdict count mismatch: %d probes, %d from llvm-mc, %d from pi32d",
 			len(probes), len(vendor), len(spec))
+	}
+
+	// Deriving a replacement form for a defective opcode needs the agreements
+	// too -- which neighbouring opcodes the vendor accepts, and what it calls
+	// them, is how a form's mask and operand fields get pinned down. Reading
+	// that off llvm-mc by hand is where this work goes wrong: the stream is
+	// continuous, so a script that forgets to account for rejected encodings
+	// misattributes every decode after the first rejection. This prints the
+	// oracle's verdicts after that accounting has been checked.
+	if *dump {
+		dumpGapProbes(probes, keys, vendor, spec)
+		return nil
 	}
 
 	rep := compareGapVerdicts(probes, keys, vendor, spec, fills, exhaustive)
@@ -471,6 +492,29 @@ func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
 		return a.VendorText < b.VendorText
 	})
 	return rep
+}
+
+// dumpGapProbes prints one line per probe, agreements included, as
+// `hw0 hw1 | vendor | spec`. Intended to be read by eye or piped to a filter
+// while deriving a form, so it is deliberately plain.
+func dumpGapProbes(probes [][]byte, keys []gapKey, vendor []oracle.Decode, spec []specVerdict) {
+	out := bufio.NewWriterSize(os.Stdout, 1<<16)
+	defer out.Flush()
+	fmt.Fprintf(out, "%-6s %-6s  %-4s %-34s  %-4s %s\n",
+		"hw0", "hw1", "len", "llvm-mc", "len", "specification")
+	for i := range probes {
+		v, s := vendor[i], spec[i]
+		vl, vt := "-", "(rejected)"
+		if v.Valid {
+			vl, vt = strconv.Itoa(v.Len), v.Text
+		}
+		sl, st := "-", "("+s.kind+")"
+		if s.valid() {
+			sl, st = strconv.Itoa(s.len), s.text
+		}
+		fmt.Fprintf(out, "0x%04x 0x%04x  %-4s %-34s  %-4s %s\n",
+			keys[i].hw0, keys[i].fill, vl, trunc(vt, 34), sl, st)
+	}
 }
 
 func rank(kind string) int {
