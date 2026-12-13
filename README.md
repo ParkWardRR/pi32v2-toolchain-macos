@@ -227,7 +227,8 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 |---|---|
 | **1 unreachable form** | `sub regAl, regBl, regCxl is group=6` (`pi32v2_ins_para_arithops.sinc:11`) — the spec's only parallel arithmetic form. Nothing can select it: `parainst` assigns `group=0` for prefix 6 and never 6. The whole file is that one form. |
 | **1 over-match** | halfword `0xff0c` matches `or [eregA+offset], #packedimm12` as 4 bytes, where the vendor reads a 6-byte signed compare-and-branch. Reaches every immediate that form accepts. Verified against Ghidra on 9 encodings. |
-| **58 coverage gaps** | opcodes the vendor's own compiler emits that have no form in the spec at all — `ifs (r0 > r1) {`, `r3_r2 >>>= 11`, `r2 = [r0++=r10]`, and others. `pi32v2ctl fuzz` prints the table. |
+| **1742 missing instruction forms** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and 1739 others. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **16 opcodes read at the wrong length** | the serious kind. In the `0xff__` conditional-branch block the specification reads a 6-byte branch as a 4-byte `or [reg+off], #imm`, which shifts every byte after it rather than mangling one line. `gaps -deep` shows all 16 disagree with the vendor for **every one** of the 65536 halfword-1 values — 1,048,576 encodings, zero agreement. Real Ghidra reproduces the same wrong reading, which is what makes it upstream. |
 
 ## Supported hosts
 
