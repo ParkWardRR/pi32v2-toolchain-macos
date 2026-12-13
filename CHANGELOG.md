@@ -2,7 +2,11 @@
 
 # Changelog
 
-## Unreleased
+## v0.2.0 — 2026-12-12
+
+Measures how complete the ISA specification actually is, and hardens the
+install path. Prebuilt binaries for macOS arm64 and Linux x64 ship with this
+release.
 
 ### Added
 
@@ -76,6 +80,43 @@ reach.
   Two hand-rolled attempts at mapping the `0xff__` block produced two
   different and equally wrong answers this way before the work went through
   the checked path.
+
+### Security
+
+The install path downloads and unpacks a compiler, and had no tests. It now
+has 24, and writing them found three real problems:
+
+- **`SafeJoin` was decorative.** Its doc comment said it guarded extraction;
+  nothing on the extraction path called it, which shells out to `tar -xf` and
+  left containment to whichever tar the host ships. bsdtar does refuse `..`
+  entries and exit non-zero, so a hostile archive already aborted the install
+  on macOS — verified rather than assumed — but that is one implementation's
+  behaviour. The entry list is now read with `tar -tf` and every name goes
+  through `SafeJoin` *before* anything is written, so extraction only begins
+  if the whole archive is contained. One extra decompression pass, 1.14 s on
+  the real 34 MB archive.
+
+- **Symlinks were unchecked.** An entry can be contained and still point
+  outside, and `tar -tf` does not report link targets. `auditSymlinks` now
+  walks the result and rejects any link resolving outside the install
+  directory. The real toolchain's 24 internal links are accepted.
+
+- **The download cache was not keyed by release.** Asset names carry the
+  version, not the release, so `LLVM_REL=<other>` was a silent no-op: the
+  cached archive matched the expected name, and the previous release's
+  `SHA256SUMS` then verified it. Downloads now live under
+  `$PREFIX/downloads/<release>/`.
+
+Redirects are also now followed only to HTTPS — Go's default policy would
+follow one down to plain HTTP — and downloads are capped at 1 GiB.
+
+### Binaries
+
+`pi32d` and `pi32v2ctl` for macOS arm64 and Linux x64, as a tarball per
+platform with `SHA256SUMS`. Both pairs were built and tested on their own
+platform: the Linux pair on an x86-64 host, where `pi32d --spec` reports
+`neon paths scalar` and produces byte-identical decode tables (322 forms,
+3482 candidates) to the Apple Silicon build.
 
 ## v0.1.0 — 2026-12-11
 
