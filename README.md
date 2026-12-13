@@ -150,7 +150,7 @@ A difference from `llvm-objdump` is not automatically a bug here. There are thre
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes. `pi32d` now decodes 6,233 of them from [derived forms](#the-derived-extension-layer); `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes. `pi32d` now decodes all 6,251 from [derived forms](#the-derived-extension-layer); `--pure-sleigh` reproduces Ghidra's silence exactly |
 | **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
 | **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
 
@@ -236,7 +236,7 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 |---|---|
 | **1 unreachable form** | `sub regAl, regBl, regCxl is group=6` (`pi32v2_ins_para_arithops.sinc:11`) — the spec's only parallel arithmetic form. Nothing can select it: `parainst` assigns `group=0` for prefix 6 and never 6. The whole file is that one form. |
 | **1 over-match** | halfword `0xff0c` matches `or [eregA+offset], #packedimm12` as 4 bytes, where the vendor reads a 6-byte signed compare-and-branch. Reaches every immediate that form accepts. Verified against Ghidra on 9 encodings. |
-| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes 6,233 of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes all of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
 | **`packedimm12` decodes two selectors wrong** | the specification's twelve-bit expanded immediate is ARM's `ThumbExpandImm`, and it mislabels one case. Selector 1 carries the value that belongs to selector 2, and selector 2 has no production at all — so an encoding with selector 1 disassembles to the wrong constant, and one with selector 2 does not disassemble. Measured at halfword 0 `0xef80` with the byte `0xAB`, the hardware gives `0xAB`, `0xAB00AB`, `0xAB00AB00`, `0xABABABAB`; the specification gives `0xAB`, `0xAB00AB00`, nothing, `0xABABABAB`. `notpackedimm12` repeats both mistakes, and separately complements twice — once in the disassembly action and again in the p-code — for five of its six productions, so its listing and its semantics disagree. |
 | **16 opcodes read at the wrong length** | the serious kind. In the `0xff__` conditional-branch block the specification reads a 6-byte branch as a 4-byte `or [reg+off], #imm`, which shifts every byte after it rather than mangling one line. `gaps -deep` shows all 16 disagree with the vendor for **every one** of the 65536 halfword-1 values — 1,048,576 encodings, zero agreement. Real Ghidra reproduces the same wrong reading, which is what makes it upstream. |
 
@@ -267,12 +267,27 @@ had to be found the hard way:
   as zero, invisible to single-bit probing because the base has the field at
   zero and zero is the special value.
 
-Result: 1601 forms covering 6,233 of the 6,249 opcodes. Over the whole opcode
-space against six halfword-1 fillers, agreement with the vendor goes from
-**88.10% to 97.11%** and the coverage gap from 35,703 probes across 6,249
-opcodes to **258 across 127**. The last 16 opcodes are two cases where a
-single mask covers two different instructions — `if (r5 ?? r9)` and
-`if ((r5 & r9) == 0)` — which probing from one base cannot separate.
+Result: 3700 forms, one or more for every one of the 6,251 opcodes in the gap.
+Over the whole opcode space against six halfword-1 fillers, agreement with the
+vendor goes from **88.10% to 97.12%** and the coverage gap from 35,703 probes
+across 6,249 opcodes to **226 across 127**.
+
+Those two denominators measure different things and
+[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#two-denominators-and-why-the-second-one-flatters)
+spells out which to trust: every opcode having *a* form is weaker than every
+encoding decoding, because an opcode's addressing modes live in halfword 1 and
+one derived form need only cover one of them. Exactly one form in the whole
+space is not derivable at all — a mask covering two different instructions,
+`iff (r10 != r10)` and the bit-test form, which probing from one base cannot
+separate.
+
+`derive` searches a wider set of halfword-1 fillers than `gaps` measures with,
+for a reason worth knowing if you extend it: group-7 blocks put their
+addressing-mode selectors in halfword 1's low nibble, and a filler like `0xffff`
+reaches mode 3 only with every other bit set too. Where the hardware rejects
+that combination the opcode never becomes a candidate and a perfectly derivable
+form is never attempted. That hid the whole double-word register-offset store
+until the search swept the nibble.
 
 ### Provenance is not a footnote here
 

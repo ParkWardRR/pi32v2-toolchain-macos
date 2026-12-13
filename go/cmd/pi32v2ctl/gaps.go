@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,7 +60,45 @@ import (
 // This is a sample of halfword 1, and the report says so. `-deep` replaces it
 // with the exhaustive 65536 for one opcode, which is what characterising a
 // gap well enough to write a form for it requires.
+//
+// These six are also a published baseline: the coverage percentages in the
+// README and in docs/SPEC-COVERAGE.md are probe counts over exactly this
+// sample, and some of them have been quoted upstream. Changing the set would
+// silently move every one of those numbers, so `derive` — which wants breadth
+// rather than a stable denominator — gets its own, wider set in
+// [deriveFills] instead of widening this one.
 var gapFills = []uint16{0x0000, 0xffff, 0x5555, 0xaaaa, 0x0001, 0x8000}
+
+// deriveFills is what `derive` searches with: [gapFills] plus every value of
+// halfword 1's low nibble, with all the other bits clear.
+//
+// Group-7 blocks put their selector fields in those four bits. The double-word
+// load/store block is the worked example: `imm1617` (bits 0..1) chooses one of
+// four addressing modes and `imm1819` (bits 2..3) is a shift or the low
+// displacement bits, so the block is sixteen renderings rather than one.
+// [gapFills] reaches modes 2 and 3 only through 0xaaaa and 0xffff, which set
+// the rest of halfword 1 too. Where a mode is only valid with some of those
+// other bits clear the oracle rejects the probe, the opcode never becomes a
+// candidate, and a form that is perfectly derivable is never attempted. That
+// is what hid `d[eregB + eregC] = edregA` at 0xec58: the vendor rejects both
+// 0xec58:ffff and 0xec58:5555, while 0xec58:0003 decodes cleanly.
+//
+// Sweeping the whole nibble rather than the two values that happened to be
+// missing is the point — picking fillers to fix the block you are looking at
+// leaves the same hole everywhere else.
+//
+// Widening the search costs oracle probes and nothing else. A form still has
+// to pass the same verification gate to be kept, so a filler that reaches a
+// real instruction can only add coverage, never weaken it.
+var deriveFills = func() []uint16 {
+	f := append([]uint16{}, gapFills...)
+	for v := uint16(0); v <= 0x000f; v++ {
+		if !slices.Contains(f, v) {
+			f = append(f, v)
+		}
+	}
+	return f
+}()
 
 type gapKind int
 

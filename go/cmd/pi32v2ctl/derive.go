@@ -81,10 +81,12 @@ func cmdDerive(args []string) error {
 		return err
 	}
 
-	lo, hi, fills, _, err := gapPlan(*hw0spec, "")
+	lo, hi, _, _, err := gapPlan(*hw0spec, "")
 	if err != nil {
 		return err
 	}
+	// Deliberately not the plan's fillers: see [deriveFills].
+	fills := deriveFills
 
 	fmt.Printf("==> deriving forms for the instructions the specification is missing\n")
 	fmt.Printf("    halfword 0 0x%04x..0x%04x\n", lo, hi-1)

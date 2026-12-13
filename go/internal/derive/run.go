@@ -50,7 +50,11 @@ func (o Outcome) Accepted() bool { return o.Rejected == "" }
 // Result is everything one derivation run produced.
 type Result struct {
 	Outcomes []Outcome
-	// Candidates is how many halfword-0 values went in.
+	// Candidates is how many probes went in: one per (halfword 0, filler)
+	// pair the specification fails, so an opcode that fails for several
+	// fillers is counted several times. For a count of distinct opcodes use
+	// len([Result.CandidateHW0]) — mixing the two is how a coverage figure
+	// ends up divided by the wrong denominator.
 	Candidates int
 	// CandidateHW0 is which ones, deduplicated, so coverage can be measured
 	// against the set that was actually asked about.

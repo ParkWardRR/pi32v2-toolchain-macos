@@ -7,7 +7,7 @@
 Closes most of the specification's coverage gap by deriving the missing
 instruction forms from the vendor assembler and verifying every one of them.
 Agreement with the vendor over the whole opcode space goes from **88.10% to
-97.11%**.
+97.12%**.
 
 ### Added
 
@@ -19,8 +19,8 @@ Agreement with the vendor over the whole opcode space goes from **88.10% to
   pi32v2 does not always lay an operand out contiguously — the rotate count in
   `r_r <>= n` is six bits split across halfword 1 bits 0..3 and 8..9.
 
-  1601 forms, covering 6,233 of the 6,249 opcodes the specification cannot
-  fully decode.
+  3700 forms, at least one for every one of the 6,251 opcodes the
+  specification cannot fully decode.
 
 - **Nothing is accepted on the strength of the derivation.** Single-bit
   probing describes each bit in isolation, which is a complete description
@@ -39,24 +39,59 @@ Agreement with the vendor over the whole opcode space goes from **88.10% to
 - **`pi32v2ctl gaps -pure`** — defaults to true, measuring the specification;
   `-pure=false` measures `pi32d` as shipped.
 
+### Fixed
+
+- **`derive` searched too narrow a slice of halfword 1 to find whole
+  addressing modes.** It shared `gaps`' six fillers, which reach halfword 1's
+  low-nibble selector values 2 and 3 only through `0xaaaa` and `0xffff` — and
+  those set every other bit too. Where the hardware only accepts a mode with
+  some of those bits clear, the oracle rejects the probe, the opcode never
+  becomes a candidate, and a form that derives cleanly is never attempted.
+
+  The double-word register-offset store at `0xec58` was invisible for exactly
+  that reason: the vendor rejects both `0xec58:ffff` and `0xec58:5555`, while
+  `0xec58:0003` decodes without trouble.
+
+  `derive` now sweeps the whole low nibble on top of the six — group-7 blocks
+  put mode and shift selectors in those four bits — which takes the table from
+  1601 forms to 3700 and the run from 17s to 54s. `gaps` keeps the original six
+  deliberately: its percentages are a published baseline that has been quoted
+  upstream, and widening the sample would silently move every one of them.
+
+- **Two places called a probe count an opcode count.** `Result.Candidates` is
+  one per (halfword 0, filler) pair, and both its doc comment and the
+  `derived.ext` header described it as halfword-0 values — so the header
+  claimed "6251 of 120222 coverable halfword-0 values", comparing opcodes
+  against probes. Same class of error as the coverage ratio fixed earlier in
+  this entry; the header now reports both numbers under their own names.
+
 ### Measured
 
 Over all 65,536 halfword-0 values against six halfword-1 fillers:
 
 | | specification alone | pi32d as shipped |
 | --- | ---: | ---: |
-| agree | 346,414 (88.10%) | 381,859 (97.11%) |
+| agree | 346,414 (88.10%) | 381,891 (97.12%) |
 | width disagree | 96 / 16 opcodes | 96 / 16 opcodes |
-| gap | 35,703 / 6,249 opcodes | **258 / 127 opcodes** |
+| gap | 35,703 / 6,249 opcodes | **226 / 127 opcodes** |
 | over-match | 11,003 / 2,000 opcodes | 11,003 / 2,000 opcodes |
 
 The width disagreements and over-matches are untouched, necessarily: in both
 the specification *has* a form and decodes, just wrongly, so a derived form is
 never reached. Only the gap is a gap.
 
-The last 16 uncovered opcodes are two cases where one mask covers two
-different instructions — `if (r5 ?? r9)` and `if ((r5 & r9) == 0)` — which
-probing from a single base cannot separate.
+Exactly one form in the whole space is not derivable: a mask covering two
+different instructions, `iff (r10 != r10)` and the bit-test form, which probing
+from a single base cannot separate.
+
+Note the two denominators. `derive` reports 6,251 of 6,251 opcodes covered
+while the table still shows 127 opcodes with a gap, because the first counts
+halfword-0 values and the second counts (halfword 0, halfword 1) probes. An
+opcode is a dozen renderings when its addressing modes live in halfword 1, and
+one derived form need only cover one of them to make the opcode "covered".
+`gaps -deep 0x<hw0>` is the measurement that settles a block, and under it the
+double-word load/store block is now clean: 0 gap probes of 65,536 for each of
+`0xec58`, `0xec59`, `0xec5c` and `0xec5e`.
 
 ### Found upstream
 

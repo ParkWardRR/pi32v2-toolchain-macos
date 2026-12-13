@@ -80,9 +80,11 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 # oracle        llvm-mc from %s
 # spec absent   forms here cover opcodes %s has no production for
 # verified      %d random encodings per form, seed %d
-# opcodes       %d of %d coverable halfword-0 values
+# opcodes       %d of %d halfword-0 values the specification cannot decode
+# probes        %d (halfword 0, filler) pairs it fails
 #
-`, cfg.Release, toolchain.SpecCommit[:10], samples, seed, res.Covered(), res.Candidates)
+`, cfg.Release, toolchain.SpecCommit[:10], samples, seed,
+		res.Covered(), len(res.CandidateHW0), res.Candidates)
 
 	for i, f := range forms {
 		fmt.Fprintf(&b, "\nform %d\n", i)

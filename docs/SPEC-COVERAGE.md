@@ -74,20 +74,49 @@ Over all 65,536 halfword-0 values against six halfword-1 fillers
 
 That is the specification measured on its own, which is what this document is
 about and what `pi32v2ctl gaps` reports by default. `pi32d` as shipped also
-carries 1601 derived forms for the gap, and `gaps -pure=false` measures that
+carries 3700 derived forms for the gap, and `gaps -pure=false` measures that
 instead:
 
 | outcome | probes | share | opcodes |
 | --- | ---: | ---: | ---: |
-| agree | 381,859 | 97.11% | — |
+| agree | 381,891 | 97.12% | — |
 | width disagree | 96 | 0.02% | 16 |
-| gap | 258 | 0.07% | 127 |
+| gap | 226 | 0.06% | 127 |
 | over-match | 11,003 | 2.80% | 2,000 |
 
 The width disagreements and over-matches are untouched by that, and
 necessarily so: in both the specification *has* a form and decodes, just
 wrongly, so a derived form is never reached. Only the gap is a gap. See
 [the derived extension layer](../README.md#the-derived-extension-layer).
+
+### Two denominators, and why the second one flatters
+
+`derive` reports covering **6,251 of 6,251** opcodes, and the table above still
+shows 127 opcodes with a gap. Both are true, and the difference is worth
+stating because the first number is the more flattering one.
+
+`derive`'s figure counts *halfword-0 values*: an opcode is covered once some
+derived form matches it for some halfword 1. The table above counts *probes*,
+each a specific (halfword 0, halfword 1) pair. An opcode whose addressing modes
+live in halfword 1 is a dozen renderings, not one, and covering any of them
+makes it "covered" by the first measure while the rest still miss.
+
+So read 6,251 of 6,251 as "every opcode in the gap has at least one derived
+form", not as "every encoding decodes". For a claim about encodings, use
+`gaps -deep 0x<hw0>`, which sweeps all 65,536 halfword-1 values for one opcode
+and is the only measurement here that settles a block completely. The
+double-word load/store block is clean under it:
+
+| opcode | gap probes, of 65,536 |
+| --- | ---: |
+| `0xec58` | 0 |
+| `0xec59` | 0 |
+| `0xec5c` | 0 |
+| `0xec5e` | 0 |
+
+The 8,192 over-match probes per opcode that remain there are the specification's
+own, from [finding 3](UPSTREAM-FINDINGS.md), and are out of the extension
+layer's reach by design.
 
 Grouped by instruction form rather than by encoding — because `r0 = r1 + r0`
 and `r5 = r2 + r7` are one form seen twice, not two findings:
