@@ -15,6 +15,17 @@ disagreements and over-matches, which no derived form can reach.
 
 ### Added
 
+- **Two gotchas from using this toolchain on a real firmware trace**
+  ([`docs/GOTCHAS.md`](docs/GOTCHAS.md)). First, a recipe for disassembling a
+  raw firmware window **at its true load address** — `.incbin` plus an `ld.lld`
+  linker script — because the existing `.byte`-reassembly remedy lands the blob
+  at address 0, where every `call` target is meaningless and a function cannot
+  be matched against a pointer read out of the image. `llvm-objcopy` is not an
+  alternative: it rejects `-O elf32-pi32v2`. Second, that a compressed firmware
+  member (JieLi flags bit `0x40` — typically the SPL and the OTA updaters, but
+  not the app) answers a string search with silence that is indistinguishable
+  from absence; enumerate members, check the flag, search the decoded form.
+
 - **`pi32v2ctl derive`** — reconstructs instruction forms for the opcodes the
   SLEIGH specification has no form for, by probing the vendor assembler one
   encoding bit at a time: flip a bit, see which rendered operand moved and by

@@ -38,6 +38,54 @@ and no byte columns** — so it cannot feed a boundary comparison. `pi32v2ctl
 verify -bin` reassembles the blob as `.byte` directives and compiles it, so a
 raw blob goes through the identical `llvm-objdump` path as a compile.
 
+### Reassembling at address 0 hides every call target
+
+The `.byte`-reassembly remedy above is right for a boundary comparison and
+wrong for *reading* firmware. The blob lands at address 0, so every
+`call`/`goto` resolves relative to 0 and none of the targets mean anything:
+you cannot follow a call, and you cannot match a disassembled function against
+a pointer you read out of a table in the image.
+
+To disassemble a window **at its real load address**, place it with a linker
+script. `llvm-objcopy` is not a way in — it rejects the output format:
+
+```
+$ llvm-objcopy -I binary -O elf32-pi32v2 win.bin win.elf
+llvm-objcopy: error: invalid output format: 'elf32-pi32v2'
+```
+
+`.incbin` plus `ld.lld` works:
+
+```sh
+printf '.section .text\n.incbin "win.bin"\n'            > w.s
+printf 'SECTIONS { . = 0x0200d900; .text : { *(.text) } }\n' > w.ld
+clang --target=pi32v2 -c w.s -o w.o
+ld.lld -T w.ld w.o -o w.elf          # "cannot find entry symbol _start" is harmless
+llvm-objdump -d --triple=pi32v2 \
+  --start-address=0x0200d9d8 --stop-address=0x0200da40 w.elf
+```
+
+Now branch targets print as real firmware addresses and `--start-address`
+accepts the address you read from a pointer table. Carve the window with
+`file_offset = vaddr - load_base` for the image you are reading.
+
+### A firmware component can be compressed, and a string search just says nothing
+
+Not a toolchain bug, but it has cost more than any bug here. JieLi images mark
+compressed members with **flags bit `0x40`**: in a typical e-reader image the
+SPL and the OTA updaters are compressed and the main app is not. Search a
+compressed member for a symbol and you get silence — which reads exactly like
+"this firmware does not contain that".
+
+Searching the compressed updater and the SPL for a set of updater log strings
+returned zero hits and produced a confident, published, wrong conclusion that
+the strings came from some other device. All of them were in the *decompressed*
+updater.
+
+Before treating an absence as a finding: enumerate the members, check which
+carry the compression flag, and search the **decoded** form of each. "Not
+found" is only evidence about the artifact you actually searched.
+
 ### `gen` is a reserved keyword in Rust 2024
 
 ```
