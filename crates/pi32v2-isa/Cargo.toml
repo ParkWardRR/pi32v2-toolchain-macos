@@ -16,5 +16,5 @@ include = ["src/**", "build.rs", "isa/**", "README.md"]
 [dependencies]
 
 [build-dependencies]
-sleigh-mini = { path = "../sleigh-mini", version = "0.1.0" }
+sleigh-mini = { path = "../sleigh-mini", version = "0.2.0" }
 serde_json = "1"
