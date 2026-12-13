@@ -91,6 +91,8 @@ Three things in that picture are worth saying in words, because they drive the r
 
 The counts come from the committed IR, so they move when the pinned specification does.
 
+If you already know another instruction set, [docs/ISA-COMPARISON.md](docs/ISA-COMPARISON.md) places pi32v2 beside Thumb-2, Blackfin, MSP430, RISC-V and others — which instincts transfer, which mislead, and the one immediate format that turns out to be bit-for-bit identical to ARM's.
+
 ## Architecture
 
 ```mermaid
@@ -398,6 +400,8 @@ samples/instruction-variety.c arithmetic, shifts, compares, branches,
 docs/img/                     the encoding diagram, light and dark
 docs/GOTCHAS.md               the things that cost an afternoon
 docs/SPEC-COVERAGE.md         how complete the specification is, measured
+docs/ISA-COMPARISON.md        pi32v2 beside Thumb-2, Blackfin, MSP430, RISC-V
+                              and x86-64, with provenance for every claim
 docs/UPSTREAM-FINDINGS.md     the five findings as filed upstream, with
                               reproducers, patches and the PR #1 comparison
 ROADMAP.md                    the analysis this rewrite came from
