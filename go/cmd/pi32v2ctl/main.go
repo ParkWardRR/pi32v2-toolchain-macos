@@ -39,6 +39,14 @@ usage:
   pi32v2ctl gaps   [-hw0 lo:hi]          probe the opcode space against
                    [-deep 0xNNNN]        llvm-mc and report every encoding the
                    [-json out] [-top N]  two decoders classify differently
+                   [-values]             also compare operand values, not just
+                                         whether and how long -- a wrong
+                                         constant otherwise reads as agreement
+                   [-pure=false]         measure pi32d as shipped, including
+                                         the derived forms, not the spec alone
+  pi32v2ctl derive [-samples N]          reconstruct forms for the opcodes the
+                   [-o out] [-n]         specification cannot decode, keeping
+                                         only those that reproduce llvm-mc
   pi32v2ctl bench  [-src f.c]            pi32d vs the Ghidra headless path
 
 environment:

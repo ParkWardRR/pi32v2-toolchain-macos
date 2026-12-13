@@ -1,0 +1,253 @@
+<!-- SPDX-License-Identifier: BlueOak-1.0.0 -->
+
+# Findings for ghidra-jieli
+
+Defects in the [ghidra-jieli](https://github.com/quarkslab/ghidra-jieli) SLEIGH
+specification at commit `e1bd0707874b77b759401555d24839ad43af1267`, with
+reproducers. **Drafts — not filed.**
+
+Each was found by comparing the specification's decode against the vendor's own
+assembler, `llvm-mc` from `pi32v2-23.1.7-3`, which is the closest thing to
+ground truth that exists for an ISA with no public documentation.
+
+All findings below concern the **pi32v2** language. The repository's `pi32` and
+`q32s` languages were not examined.
+
+## The standard an entry has to meet
+
+A difference from the vendor's tools is not automatically an upstream defect.
+This repository's rule is that an entry requires **real Ghidra** — a separate
+implementation of the same specification — to produce the same wrong answer as
+`pi32d`. Otherwise the bug is here, in the reimplementation, and blaming
+upstream would be how a real bug gets reclassified as somebody else's problem.
+
+`pi32v2ctl doctor` hashes the installed Ghidra module's specification sources
+against the ones `pi32d`'s tables were generated from, and `verify -with-ghidra`
+refuses to run if they differ, so "Ghidra agrees" below means Ghidra reading
+*this* commit. Every finding here has cleared that bar.
+
+---
+
+## 1. `packedimm12` decodes two of its four selectors wrong
+
+**File:** `data/languages/pi32v2.slaspec`, lines 302–322
+**Ghidra:** ✅ confirmed — `add r0,r0,0xab00ab00` for selector 1, and no decode
+at all for selector 2
+**Severity:** silent wrong constant in a very common instruction
+
+The twelve-bit expanded immediate is ARM's `ThumbExpandImm`: a byte, and a
+four-bit selector saying where to put it. The specification has the structure
+right and mislabels one case.
+
+Measured at halfword 0 `0xe0e0` (`add regA, eregA, packedimm12`) with the byte
+`0xAB`:
+
+| selector | encoding | `llvm-mc` | specification | |
+|---|---|---|---|---|
+| 0 | `e0 e0 ab 00` | `r0 = r0 + 0xAB` | `add r0, r0, 0xab` | ✅ |
+| 1 | `e0 e0 ab 01` | `r0 = r0 + 0xAB00AB` | `add r0, r0, 0xab00ab00` | ❌ |
+| 2 | `e0 e0 ab 02` | `r0 = r0 + 0xAB00AB00` | *does not decode* | ❌ |
+| 3 | `e0 e0 ab 03` | `r0 = r0 + 0xABABABAB` | `add r0, r0, 0xabababab` | ✅ |
+
+The value given for selector 1 is the one that belongs to selector 2, and
+selector 2 has no production at all. The hardware's progression is
+`ThumbExpandImm`'s exactly — one byte; two bytes sixteen apart; the same pair
+shifted up eight; then all four — and the specification's selector-1 value
+breaks that progression by duplicating selector 2's.
+
+Current, at line 308:
+
+```
+packedimm12: res is imm1623 & imm2427=1
+    [ res = (imm1623 << 24) | (imm1623 << 8); ]
+    { imm:4 = res; export imm;}
+```
+
+Suggested: renumber that production to `imm2427=2`, and add the missing one:
+
+```
+packedimm12: res is imm1623 & imm2427=1
+    [ res = (imm1623 << 16) | imm1623; ]
+    { imm:4 = res; export imm;}
+
+packedimm12: res is imm1623 & imm2427=2
+    [ res = (imm1623 << 24) | (imm1623 << 8); ]
+    { imm:4 = res; export imm;}
+```
+
+`notpackedimm12` repeats both mistakes in its corresponding productions
+(line 337, and nothing for `imm2427=2`).
+
+### 1b. `notpackedimm12` complements twice
+
+Separately, and visible by reading alone: five of `notpackedimm12`'s six
+productions complement in the disassembly action **and** again in the p-code
+(lines 333–339 use `res^0xffffffff`; 341–351 use `0xffffffff^res`):
+
+```
+notpackedimm12: res is imm1623 & imm2427=3
+    [ res = ((imm1623 << 24) | ... | imm1623)^0xffffffff; ]
+    { imm:4 = res^0xffffffff; export imm;}
+```
+
+`res` is already complemented when the p-code complements it again, so the
+displayed constant is the complement while the semantics use the original. The
+sixth production, `imm2427=0` at line 329, complements once:
+
+```
+notpackedimm12: res is imm1623 & imm2427=0
+    [ res = imm1623^0xffffffff; ]
+    { imm:4 = res; export imm; }
+```
+
+At most one of those two behaviours can be intended. As written, decompiled
+output and disassembly listings disagree about what these instructions do.
+
+---
+
+## 2. Sixteen opcodes in the `0xff__` block are read at the wrong length
+
+**Ghidra:** ✅ confirmed — `or [r0+0x30],#0x0`, four bytes, byte-identical to
+`pi32d`
+**Reproducer:** `tests/corpus/spec-overmatch-ff0c.bin`
+**Severity:** the serious kind — desynchronises the rest of the listing
+
+In the conditional-branch block, `or [eregA+offset], #packedimm12` matches as a
+**4-byte** instruction where the vendor reads a **6-byte** compare-and-branch.
+Bytes below are in memory order — halfwords are little-endian, so opcode
+`0xff0c` is stored `0c ff`:
+
+```
+0c ff 00 00 00 00   llvm-mc:       ifs (r0 > 0) goto 0        [6 bytes]
+                    specification: or [r0+0x30], #0x0         [4 bytes]
+                                   nop                        [2 bytes]
+```
+
+A wrong length does not mangle one line; it shifts every byte after it, so the
+remainder of the listing is plausible and entirely fictional.
+
+`pi32v2ctl gaps -deep 0xff0c` characterises it exhaustively: all 16 affected
+opcodes disagree with the vendor for **every one** of the 65,536 halfword-1
+values — 1,048,576 encodings, zero agreement. Spot-checked again at halfword 1
+`0x0a11`, where all sixteen give vendor 6 bytes against the specification's
+4-byte `or`.
+
+Affected: `0xff04`–`0xff07`, `0xff0a`, `0xff0c`, `0xff0e`, `0xff0f`,
+`0xff24`–`0xff27`, `0xff2c`–`0xff2f`.
+
+The over-match reaches every immediate the `or` form accepts, which is why it is
+not a narrow edge case.
+
+---
+
+## 3. Double-word load/store displacements are decoded wrong
+
+**Ghidra:** ✅ confirmed — `ldw r0_r1,[r0 + 0x10000]`
+**Severity:** points the reader 64 KB away from the real access
+**Found by:** `pi32v2ctl gaps -values`
+
+The halfword-0 part of the displacement appears to be placed at the wrong bit
+position, scaling the offset by 256.
+
+```
+51 ec 00 00   llvm-mc:       r1_r0 = d[r0+256]
+              specification: ldw r0_r1, [r0 + 0x10000]
+
+51 ec 04 00   llvm-mc:       r1_r0 = d[r0+260]
+              specification: ldw r0_r1, [r0 + 0x10004]
+
+51 ec 00 01   llvm-mc:       r1_r0 = d[r0+272]
+              specification: ldw r0_r1, [r0 + 0x10100]
+```
+
+The low bits track each other (`+4` in both; `+0x100` against `+16`); the
+halfword-0 contribution does not. Both the load and the store form are
+affected, and the specification has no reading at all for the post-increment
+variant (`51 ec 02 00`, `r1_r0 = d[++r0=256]`).
+
+This one has had the least scrutiny of the five. The Ghidra check is clean, but
+the exact field placement wants a closer reading before a patch is proposed.
+
+---
+
+## 4. 6,249 opcodes have no form at all
+
+**Ghidra:** ✅ by construction — the specification has no production, so Ghidra
+cannot decode them either
+**Severity:** instructions a compiler routinely emits are invisible
+
+Measured over all 65,536 halfword-0 values against six halfword-1 fillers: the
+vendor's assembler decodes 35,703 probes, across 6,249 distinct opcodes, for
+which the specification has no form.
+
+These are not exotic. The largest families:
+
+| opcodes | width | form |
+| ---: | --- | --- |
+| 512 | 2B | `r# = [r#++=r#]` and the store, halfword and byte variants |
+| 512 | 2B | `r# = [sp+#]` / `[sp+#] = r#` |
+| 96 | 4B | `[r#+#] += #`, `&=`, `^=` — read-modify-write on memory |
+| 64 | 4B | `r11_r10 = r# *\|*\|*\|* #` — multiply-accumulate into a pair |
+
+Post-increment-indexed and stack-relative loads and stores are among the most
+common instructions a compiler emits.
+
+Full measurement and method: [`docs/SPEC-COVERAGE.md`](SPEC-COVERAGE.md).
+Reconstructed forms for 6,233 of them, each verified against the vendor
+assembler, are in
+[`crates/pi32v2-isa/extensions/derived.ext`](../crates/pi32v2-isa/extensions/derived.ext) —
+offered as evidence of what is missing, not as a patch, since they are measured
+rather than specified and carry no p-code.
+
+---
+
+## 5. The one parallel-arithmetic form can never be selected
+
+**File:** `data/languages/pi32v2_ins_para_arithops.sinc`, line 11
+**Ghidra:** ✅ by construction — no `group` value reaches 6, so nothing matches
+**Severity:** cosmetic; the file is dead, and would misbehave if revived
+
+```
+:sub regAl, regBl, regCxl is group=6 & ins0912=0xF & regAl & regBl & regCxl
+```
+
+`group` is a 3-bit context field (`pi32v2.slaspec:53`). The `parainst` table is
+the only thing that assigns it, and it covers every prefix:
+
+| `pi32v2.slaspec` | prefix | assigns |
+|---|---|---|
+| 420 | `prefix<6` | `group=prefix` → 0‥5 |
+| 431 | `prefix=6` | `group=0` |
+| 445, 455 | `prefix=7` | `group=7` |
+
+Nothing assigns `group=6`, so `group=6` matches nothing. This is the pi32v2
+language's only `group=6` form, and the whole file is that one form. (The
+`pi32_ins_*.sinc` and `q32s_ins_*.sinc` files also contain `group=6` forms, but
+`pi32v2.slaspec` does not include them, and those languages were not examined.)
+
+It goes unnoticed because `pi32v2_ins_arithops.sinc:202` is the same form at
+`group=0`, which is what actually matches, and `parainst` supplies the `||`
+marker and `delayslot(1)` itself. So `00 de` renders as `|| sub r0, r0, r0`
+either way.
+
+Reviving the form on its own would be wrong, though: the `group=6` production
+also calls `delayslot(1)` (line 14), so together with `parainst`'s own call at
+line 434 the delay slot would be counted twice. Either delete the file, or drop
+its `delayslot(1)` and give `group=6` a producer.
+
+---
+
+## How to reproduce any of this
+
+```sh
+pi32v2ctl setup                       # fetch and verify the vendor toolchain
+pi32v2ctl setup -ghidra-module        # and the SLEIGH module at the same commit
+pi32v2ctl gaps                        # the specification against llvm-mc
+pi32v2ctl gaps -values                # including operand values
+pi32v2ctl gaps -deep 0xff0c           # one opcode, all 65536 halfword-1 values
+pi32v2ctl verify -bin b -with-ghidra  # add Ghidra as a third opinion
+```
+
+`pi32d --spec` prints the SLEIGH commit and table sizes the decoder was
+generated from, and `pi32v2ctl doctor` hashes the installed Ghidra module
+against it, so any result above can be tied to an exact specification state.
