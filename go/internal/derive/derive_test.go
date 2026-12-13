@@ -103,7 +103,9 @@ func TestDerivesASignedImmediateAndTwoRegisters(t *testing.T) {
 	if _, err := Verify(o, form, 200, rand.New(rand.NewSource(1))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if form.Matched != 200 {
+	// Checked exceeds the 200 asked for: verification adds the boundary
+	// encodings on top of the random draws. What matters is that none failed.
+	if form.Matched != form.Checked || form.Checked < 200 {
 		t.Errorf("matched %d of %d", form.Matched, form.Checked)
 	}
 }

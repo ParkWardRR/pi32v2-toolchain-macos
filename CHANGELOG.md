@@ -4,13 +4,14 @@
 
 ## Unreleased
 
-Closes the specification's coverage gap by deriving the missing instruction
-forms from the vendor assembler and verifying every one of them. Agreement with
-the vendor over the whole opcode space goes from **88.10% to 97.18%**, and the
-gap itself from 35,703 probes across 6,249 opcodes to **zero**: over this probe
-set there is no encoding the vendor decodes and `pi32d` does not. What remains
-is the specification's own width disagreements and over-matches, which no
-derived form can reach.
+Closes all but 16 opcodes of the specification's coverage gap by deriving the
+missing instruction forms from the vendor assembler and verifying every one of
+them. Agreement with the vendor over the whole opcode space goes from **88.10%
+to 97.17%**, and the gap itself from 35,703 probes across 6,249 opcodes to
+**48 across 16**. The stricter claim, and the one worth quoting: over those
+same 393,216 probes, no derived form renders an encoding differently from the
+vendor. What remains besides those 16 is the specification's own width
+disagreements and over-matches, which no derived form can reach.
 
 ### Added
 
@@ -22,8 +23,8 @@ derived form can reach.
   pi32v2 does not always lay an operand out contiguously — the rotate count in
   `r_r <>= n` is six bits split across halfword 1 bits 0..3 and 8..9.
 
-  3,671 forms, covering every one of the 6,251 opcodes the specification cannot
-  fully decode and every one of the 120,222 (halfword 0, filler) probes it
+  3,671 forms, covering 6,235 of the 6,251 opcodes the specification cannot
+  fully decode and 119,950 of the 120,222 (halfword 0, filler) probes it
   fails.
 
 - **A register-list operand model.** `{r15, r13, r5-r0} = [r0++]` holds a
@@ -74,6 +75,26 @@ derived form can reach.
   deliberately: its percentages are a published baseline that has been quoted
   upstream, and widening the sample would silently move every one of them.
 
+- **Verification sampled randomly and so missed the values the operand models
+  exist for.** A count field holding 1..2^w spells 2^w as zero, which is the
+  one value the linear model gets wrong — and a five-bit field is zero in one
+  encoding of 32, so 64 random draws miss it often enough to matter. The
+  read-modify-write block's four shift forms are the proof: `<<=`, `>>=` and
+  `>>>=` all came out with the count correctly modelled, and `<<<=` came out as
+  a plain linear field with identical weights, so `6c e8 01 00` rendered
+  `[r0+0x0] <<<= 0x0` where the vendor says `[r0+0] <<<= 32`. Nothing
+  distinguished the four but which encodings the sampler drew.
+
+  Verification now drives each field to all-clear and all-set on top of the
+  random draws, one field at a time so the counterexample stays legible. A
+  rejected *boundary* is skipped rather than failed, unlike a rejected random
+  sample: plenty of sound forms have a corner the hardware does not accept, and
+  the mask-too-wide check belongs on a fair draw from what the form claims.
+
+  This cost 16 opcodes of coverage, all of `0xea10`–`0xea1f`, whose forms had
+  been accepted on exactly that luck and would have rendered a bit-test as a
+  block opener. A missing form is better than a confident wrong one.
+
 - **One pass of derivation could not cover a rendering reachable from two
   disjoint cubes.** A pass produces at most one form per (rendering, cube),
   derived from one filler the oracle was seen to decode that cube under.
@@ -118,9 +139,9 @@ Over all 65,536 halfword-0 values against six halfword-1 fillers:
 
 | | specification alone | pi32d as shipped |
 | --- | ---: | ---: |
-| agree | 346,414 (88.10%) | 382,117 (97.18%) |
+| agree | 346,414 (88.10%) | 382,069 (97.17%) |
 | width disagree | 96 / 16 opcodes | 96 / 16 opcodes |
-| gap | 35,703 / 6,249 opcodes | **0 / 0 opcodes** |
+| gap | 35,703 / 6,249 opcodes | **48 / 16 opcodes** |
 | over-match | 11,003 / 2,000 opcodes | 11,003 / 2,000 opcodes |
 
 The width disagreements and over-matches are untouched, necessarily: in both
@@ -130,13 +151,14 @@ never reached. Only the gap was ever a gap.
 Read the probe figure, not the opcode one. `derive` prints both:
 
 ```
-verified           3707 forms, covering 6251 of 6251 opcodes (100.0%)
-                         and 120222 of 120222 probes (100.0%), in 4 pass(es)
+verified           3707 forms, covering 6235 of 6251 opcodes (99.7%)
+                         and 119950 of 120222 probes (99.8%), in 4 pass(es)
 ```
 
 An opcode counts as covered once any form matches its halfword 0; a probe
 counts only if the exact encoding the oracle was seen to decode would be
-decoded. The first read 100% for a while before the second did.
+decoded. The first read a flat 100% for a while, when 127 opcodes still had
+gap probes.
 
 `gaps -deep 0x<hw0>` sweeps all 65,536 halfword-1 values for one opcode and is
 the only measurement here that settles a block exhaustively rather than by
@@ -147,8 +169,13 @@ this release:
 | --- | --- |
 | `0xec58` `0xec59` `0xec5c` `0xec5e` | double-word load/store, found by the wider filler sweep |
 | `0xe538` | vector compare, the disjoint `??` condition cubes |
-| `0xea10` | `iff`, the shared cube a second pass splits |
 | `0xeb10` `0xe8d1` | register lists, one form per instruction instead of 65,536 |
+
+The exception is `0xea10`–`0xea1f`, the 16 opcodes still in the gap. Three
+instructions share that cube, and what separates two of them is whether a
+five-bit block count is *non-zero* — five cubes, not one, and a form is a mask
+and a value over bits. See
+[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#the-one-cube-that-cannot-be-split).
 
 More forms were attempted (3,707 verified) than are written (3,671): once the
 bitmap halfword is free, every candidate for one list instruction derives the

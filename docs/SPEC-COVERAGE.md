@@ -79,26 +79,33 @@ instead:
 
 | outcome | probes | share | opcodes |
 | --- | ---: | ---: | ---: |
-| agree | 382,117 | 97.18% | — |
+| agree | 382,069 | 97.17% | — |
 | width disagree | 96 | 0.02% | 16 |
-| gap | **0** | 0.00% | **0** |
+| gap | **48** | 0.01% | **16** |
 | over-match | 11,003 | 2.80% | 2,000 |
 
-The coverage gap is closed: over this probe set there is no encoding the
-vendor's disassembler decodes and `pi32d` does not.
+The coverage gap is down from 6,249 opcodes to 16, all of them one family —
+see [the one cube that cannot be split](#the-one-cube-that-cannot-be-split).
 
 The width disagreements and over-matches are untouched by that, and
 necessarily so: in both the specification *has* a form and decodes, just
 wrongly, so a derived form is never reached. Only the gap was ever a gap. See
 [the derived extension layer](../README.md#the-derived-extension-layer).
 
+A stricter check than the gap count, and the one worth quoting: over the same
+393,216 probes, **no derived form renders an encoding differently from the
+vendor**. `gaps -pure=false -values` reports 10,016 operand-value differences,
+every one of them against a *specification* form — Ghidra's syntax rather than
+the vendor's, or [finding 3](UPSTREAM-FINDINGS.md)'s wrong displacement — and
+none against a derived one.
+
 ### Two denominators, and why one of them flatters
 
 `derive` reports two coverage figures and they are not interchangeable:
 
 ```
-verified           3707 forms, covering 6251 of 6251 opcodes (100.0%)
-                         and 120222 of 120222 probes (100.0%), in 4 pass(es)
+verified           3707 forms, covering 6235 of 6251 opcodes (99.7%)
+                         and 119950 of 120222 probes (99.8%), in 4 pass(es)
 ```
 
 The first counts *halfword-0 values*: an opcode is covered once some derived
@@ -107,11 +114,10 @@ specific (halfword 0, filler) pair the oracle decodes. An opcode whose
 addressing modes live in halfword 1 is a dozen renderings, not one, and
 covering any of them satisfies the first measure while the rest still miss.
 
-Both now read 100%, but they did not always, and the opcode figure could not
-see the difference. It read 6,251 of 6,251 while 127 opcodes still had gap
-probes, because a form narrowed during derivation covers its opcode without
-covering every encoding of it. That is why both are printed, and why the probe
-figure is the one to quote.
+The opcode figure cannot see that difference, and for a while it read **6,251
+of 6,251 (100.0%)** while 127 opcodes still had gap probes, because a form
+narrowed during derivation covers its opcode without covering every encoding of
+it. That is why both are printed, and why the probe figure is the one to quote.
 
 For a claim about a single block, `gaps -deep 0x<hw0>` sweeps all 65,536
 halfword-1 values for one opcode — exhaustive rather than sampled, and the only
@@ -125,21 +131,58 @@ block and the vector-compare block are both clean under it:
 | `0xec5c` | 0 |
 | `0xec5e` | 0 |
 | `0xe538` | 0 |
-| `0xea10` | 0 |
 | `0xeb10` | 0 |
 | `0xe8d1` | 0 |
 
-The last three are the families that needed new machinery. `0xe538` is a vector
+The last three are families that needed new machinery. `0xe538` is a vector
 compare whose condition field prints `??` for two disjoint groups of values;
-`0xea10` is an `iff` that shares its cube with a second instruction; `0xeb10`
-and `0xe8d1` are register-list loads and stores, where one form covering all
-65,536 bitmaps replaces the 65,536 a per-value model would have needed. A clean
-`-deep` sweep over the whole of halfword 1 is a stronger claim for those than
-the sampled table above, which is why they are listed here.
+`0xeb10` and `0xe8d1` are register-list loads and stores, where one form
+covering all 65,536 bitmaps replaces the 65,536 a per-value model would have
+needed. A clean `-deep` sweep over the whole of halfword 1 is a stronger claim
+for those than the sampled table above, which is why they are listed here.
 
 The 8,192 over-match probes per opcode that remain in the `0xec5*` block are
 the specification's own, from [finding 3](UPSTREAM-FINDINGS.md), and are out of
 the extension layer's reach by design.
+
+### The one cube that cannot be split
+
+The 16 opcodes still in the gap are `0xea10`–`0xea1f`, and they are there for a
+reason the cube model cannot work around rather than for want of probing.
+
+Three instructions share that cube, selected by `imm2223` — halfword 1 bits
+6..7 — and a fourth value of it the hardware rejects outright:
+
+| `imm2223` | `0x10 0xea <hw1>` renders as |
+| ---: | --- |
+| 0 | `if ((r0 & r0) == 0) {` |
+| 1 | `if (r0 ?? r0) {` |
+| 2 | `if ((r0 & r0) != 0) {` *or* `iff (r0 != r10) {` |
+| 3 | rejected: `invalid instruction encoding` |
+
+The split inside `imm2223=2` is the problem. What chooses between the two is
+whether the five-bit block count in halfword 1 bits 1..5 is zero:
+
+```
+10 ea 80 00   ifcnt = 0    if ((r0 & r0) != 0) {
+10 ea 82 00   ifcnt = 1    iff (r0 != r0) {
+10 ea 90 00   ifcnt = 8    iff (r0 != r0) {
+10 ea be 00   ifcnt = 31   iff (r0 != r0) {
+```
+
+Which makes sense for the hardware — `iff (...) {` opens a block of `ifcnt`
+instructions, and a block of none is not worth an encoding, so the encoding is
+reused for a non-block compare. It is also not a hypercube. A form here is a
+mask and a value over bits; "this field is anything but zero" is five cubes,
+and the deriver has no way to say it. Splitting on the five bits individually
+would need 2⁵ forms and exceeds `maxSplitBits` by design.
+
+Earlier revisions did emit forms for this block, and they were wrong: random
+verification sampling never drew an `ifcnt` of zero, so a form claiming the
+whole cube for `iff` was accepted and would have rendered the bit-test variant
+as a block opener. Verification now drives every field to its extremes as well
+as sampling randomly, which catches it. The forms are absent instead, and
+`--pure-sleigh`-style silence is the honest answer for these 48 probes.
 
 Grouped by instruction form rather than by encoding — because `r0 = r1 + r0`
 and `r5 = r2 + r7` are one form seen twice, not two findings:

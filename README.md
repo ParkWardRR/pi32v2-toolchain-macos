@@ -177,7 +177,7 @@ A difference from `llvm-objdump` is not automatically a bug here. There are four
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for every one, and for every encoding of them the probe set reaches; `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for all but 16 of them, covering all but 48 of the 120,222 encodings the probe set reaches; `--pure-sleigh` reproduces Ghidra's silence exactly |
 | **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
 | **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
 
@@ -214,8 +214,8 @@ measurement puts the real number at 6,249 opcodes. Keeping the campaign's own
 numbers here rather than back-filling them is the point — it is the clearest
 available statement of how far a 3000-program fuzz campaign sees into a
 2³²-encoding space. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). A
-`pi32d` built with the derived extension layer no longer reports any of them
-as gaps.
+`pi32d` built with the derived extension layer reports 16 of them as gaps,
+down from 6,249.
 
 Across three independent seeds: **302,848 instructions compared, zero decoder
 disagreements.** Every residual difference is attributed upstream with
@@ -276,7 +276,7 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 |---|---|
 | **1 unreachable form** | `sub regAl, regBl, regCxl is group=6` (`pi32v2_ins_para_arithops.sinc:11`) — the spec's only parallel arithmetic form. Nothing can select it: `parainst` assigns `group=0` for prefix 6 and never 6. The whole file is that one form. |
 | **1 over-match** | halfword `0xff0c` matches `or [eregA+offset], #packedimm12` as 4 bytes, where the vendor reads a 6-byte signed compare-and-branch. Reaches every immediate that form accepts. Verified against Ghidra on 9 encodings. |
-| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes all of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes all but 16 of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
 | **double-word displacements are 256× too large** | `ldw edregA, [eregB + imm24]` (`pi32v2_ins_loadstore.sinc:109`) places the halfword-0 part of the displacement 8 bits too high, so `51 ec 00 00` reads `[r0 + 0x10000]` where the vendor reads `d[r0+256]` — it points the reader 64 KB away from the real access. The term is wrong three ways at once: eight bits too high, unsigned where the hardware is signed, and one bit too wide, since hw0 bit 3 is an addressing-mode selector rather than displacement. PR #1 independently arrives at the correct expression; what remains missing in `main` *and* in PR #1 is ten of the block's fourteen renderings. |
 | **`packedimm12` decodes two selectors wrong** | the specification's twelve-bit expanded immediate is ARM's `ThumbExpandImm`, and it mislabels one case. Selector 1 carries the value that belongs to selector 2, and selector 2 has no production at all — so an encoding with selector 1 disassembles to the wrong constant, and one with selector 2 does not disassemble. Measured at halfword 0 `0xef80` with the byte `0xAB`, the hardware gives `0xAB`, `0xAB00AB`, `0xAB00AB00`, `0xABABABAB`; the specification gives `0xAB`, `0xAB00AB00`, nothing, `0xABABABAB`. `notpackedimm12` repeats both mistakes, and separately complements twice — once in the disassembly action and again in the p-code — for five of its six productions, so its listing and its semantics disagree. |
 | **16 opcodes read at the wrong length** | the serious kind. In the `0xff__` conditional-branch block the specification reads a 6-byte branch as a 4-byte `or [reg+off], #imm`, which shifts every byte after it rather than mangling one line. `gaps -deep` shows all 16 disagree with the vendor for **every one** of the 65536 halfword-1 values — 1,048,576 encodings, zero agreement. Real Ghidra reproduces the same wrong reading, which is what makes it upstream. |
@@ -315,21 +315,34 @@ had to be found the hard way:
   spelling instead of the value turns that into one form per instruction.
 
 Result: 3,671 forms. Over the whole opcode space against six halfword-1
-fillers, agreement with the vendor goes from **88.10% to 97.18%** and the
-coverage gap from 35,703 probes across 6,249 opcodes to **zero**. There is no
-encoding in that probe set the vendor decodes and `pi32d` does not.
+fillers, agreement with the vendor goes from **88.10% to 97.17%** and the
+coverage gap from 35,703 probes across 6,249 opcodes to **48 across 16**. The
+stricter claim, and the one worth quoting: over those same 393,216 probes, no
+derived form renders an encoding differently from the vendor.
 
-Getting the last of those took two things beyond a wider operand model.
-Derivation is **iterated**: one pass yields at most one form per (rendering,
-cube) and narrows it onto whichever filler it started from, so a rendering
-reachable from two disjoint values of a selector field — the vendor prints `??`
-for six unnamed condition codes in two separate groups — only gets a form for
-the first. Later passes re-derive from the probes the accepted forms miss.
-And the two coverage figures `derive` prints are not interchangeable:
+Getting there took two things beyond a wider operand model. Derivation is
+**iterated**: one pass yields at most one form per (rendering, cube) and
+narrows it onto whichever filler it started from, so a rendering reachable from
+two disjoint values of a selector field — the vendor prints `??` for six
+unnamed condition codes in two separate groups — only gets a form for the
+first. Later passes re-derive from the probes the accepted forms miss. And
+verification **drives every field to its extremes** as well as sampling
+randomly, because random draws are poor at reaching a field's zero and that is
+where the non-linear models live: a five-bit count is zero in one encoding of
+32, so 64 random samples miss it often enough that one rotate form was accepted
+rendering `0` where the vendor says `32`.
+
+The two coverage figures `derive` prints are not interchangeable, and
 [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#two-denominators-and-why-one-of-them-flatters)
 spells out which to trust. Every opcode having *a* form is weaker than every
 encoding decoding, and for a while the first read 100% while 127 opcodes still
 had gaps.
+
+What remains is one family, `0xea10`–`0xea1f`, and it is out of reach rather
+than merely unfinished: three instructions share that cube, and the one that
+separates two of them is whether a five-bit block count is *non-zero*. A form
+is a mask and a value over bits; "anything but zero" is not a hypercube. See
+[the one cube that cannot be split](docs/SPEC-COVERAGE.md#the-one-cube-that-cannot-be-split).
 
 `derive` searches a wider set of halfword-1 fillers than `gaps` measures with,
 for a reason worth knowing if you extend it: group-7 blocks put their

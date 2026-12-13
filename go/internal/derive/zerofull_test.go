@@ -179,3 +179,84 @@ func TestAWrongCountFieldIsStillRejected(t *testing.T) {
 		t.Errorf("accepted %d forms for an ISA no rule describes", len(forms))
 	}
 }
+
+// The case random sampling is worst at: a count field whose zero means its
+// full width, reached from a base where the count is neither zero nor made of
+// bits the probe can read cleanly in isolation.
+//
+// This is the real bug at halfword 0 = 0xe86c, the read-modify-write block's
+// rotate form. Its three siblings -- `<<=`, `>>=` and `>>>=` -- all came out
+// with the count field correctly modelled; `<<<=` came out as a plain linear
+// field, identical in every weight, and so rendered a count of zero as `0`
+// where the vendor says `32`. Nothing distinguished them but which encodings
+// the sampler happened to draw: the field is five bits, so one encoding in 32
+// exposes the defect and 64 random draws miss it about an eighth of the time.
+//
+// The layout is the real one, which is part of the point -- the count is split
+// across halfword 0 bit 0 and halfword 1 bits 8..11, so no single probe sees
+// the whole field.
+func isaRotateCount32(e Encoding) (string, int, bool) {
+	if e[0]&0xfffe != 0xe86c {
+		return "", 0, false
+	}
+	op := map[uint16]string{0: "<<=", 1: "<<<=", 2: ">>=", 3: ">>>="}[e[1]&3]
+	n := int64((e[0]&1)<<4 | (e[1]>>8)&0xf)
+	if n == 0 {
+		n = 32
+	}
+	disp := sext(int64((e[1]>>2)&0x3f), 6) * 4
+	return fmt.Sprintf("[r%d+%d] %s %d", (e[1]>>12)&0xf, disp, op, n), 4, true
+}
+
+func TestACountFieldIsNotAcceptedAsLinearJustBecauseSamplingMissedItsZero(t *testing.T) {
+	o := &fakeOracle{isa: isaRotateCount32}
+	// Both halves of the cube, as the real gap scan supplies them: the count's
+	// top bit is halfword 0 bit 0, so a cube holding only one of the two
+	// opcodes cannot see the whole field and would mis-measure its width.
+	var cands []Candidate
+	for _, hw0 := range []uint16{0xe86c, 0xe86d} {
+		text, _, ok := isaRotateCount32(Encoding{hw0, 0x5555, 0})
+		if !ok {
+			t.Fatalf("fake oracle rejects the base %#04x", hw0)
+		}
+		cands = append(cands, Candidate{HW0: hw0, Fill: 0x5555, Len: 4, Text: text})
+	}
+
+	res, err := Run(o, cands, 64, rand.New(rand.NewSource(1)), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	forms := res.Accepted()
+	if len(forms) == 0 {
+		var why []string
+		for _, out := range res.Outcomes {
+			why = append(why, out.Rejected)
+		}
+		t.Fatalf("no form accepted:\n  %s", strings.Join(why, "\n  "))
+	}
+
+	// The point of the test: whatever is accepted must render the zero
+	// encoding the way the vendor does. A linear field would say 0.
+	zero := Encoding{0xe86c, 0x0001, 0}
+	want, _, ok := isaRotateCount32(zero)
+	if !ok {
+		t.Fatal("fake oracle rejects its own zero case")
+	}
+	var covering *Form
+	for _, f := range forms {
+		if f.Covers(zero) {
+			covering = f
+			break
+		}
+	}
+	if covering == nil {
+		t.Fatalf("no accepted form covers %s", zero)
+	}
+	if got := covering.Text(zero); got != want {
+		t.Errorf("count zero renders as %q, want %q", got, want)
+	}
+	if covering.Checked <= 64 {
+		t.Errorf("Checked = %d: boundary encodings were not added on top of the "+
+			"64 random samples", covering.Checked)
+	}
+}

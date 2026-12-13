@@ -32,10 +32,28 @@ func Verify(o Oracle, f *Form, n int, rng *rand.Rand) (Encoding, error) {
 	if n <= 0 {
 		return Encoding{}, fmt.Errorf("verification needs at least one sample, got %d", n)
 	}
-	encs := make([]Encoding, 0, n)
+	// Random draws first, then the boundary encodings. Random sampling is good
+	// at finding bits that interact and bad at finding a field's extremes: a
+	// six-bit count is zero in one encoding of 64, so 64 random samples miss
+	// that case about a third of the time. The non-linear operand models live
+	// at exactly those extremes — a count field spells its full width as zero —
+	// so a form whose only defect is there would verify on luck. See
+	// [Form.Boundaries].
+	encs := make([]Encoding, 0, n+2*len(f.Fields))
 	for i := 0; i < n; i++ {
 		encs = append(encs, f.Sample(rng))
 	}
+	// Everything from here on is a boundary encoding, and the two kinds are
+	// held to different standards. A random sample is a fair draw from what
+	// the form claims to cover, so the oracle rejecting one means the mask
+	// reaches past the instruction. A boundary is a deliberately chosen corner,
+	// and plenty of sound forms have a corner the hardware does not accept --
+	// a displacement field at all-ones, say. Condemning the mask for that would
+	// throw away correct forms, so a rejected boundary is skipped instead. What
+	// it is here to test is the *rendering*, on the encodings random draws reach
+	// least often.
+	firstBoundary := len(encs)
+	encs = append(encs, f.Boundaries()...)
 
 	texts, lens, ok, err := o.Decode(encs)
 	if err != nil {
@@ -44,6 +62,9 @@ func Verify(o Oracle, f *Form, n int, rng *rand.Rand) (Encoding, error) {
 
 	f.Checked, f.Matched = 0, 0
 	for i, e := range encs {
+		if !ok[i] && i >= firstBoundary {
+			continue
+		}
 		f.Checked++
 		if !ok[i] {
 			return e, fmt.Errorf("the form covers %s but the oracle rejects it, so the mask is too wide", e)
@@ -92,6 +113,40 @@ func (f *Form) Sample(rng *rand.Rand) Encoding {
 		e[i] = (uint16(rng.Intn(1<<16)) &^ f.Mask[i]) | f.Value[i]
 	}
 	return e
+}
+
+// Boundaries returns encodings that drive each of the form's fields to its
+// extremes: all its bits clear, and all of them set, with every other field
+// left at the base value.
+//
+// These are the encodings random sampling is worst at reaching and the operand
+// models care most about. A count field holding 1..2^w spells 2^w as zero, so
+// the linear model is wrong for precisely one value of it — and a form checked
+// only on random draws can match 64 of 64 and still render `0x0` where the
+// vendor says `32`. Driving one field at a time keeps the counterexample
+// legible: if the all-clear encoding of field 2 fails, the fault is field 2's
+// model, not a combination of three fields at once.
+func (f *Form) Boundaries() []Encoding {
+	base := Encoding{f.Value[0], f.Value[1], f.Value[2]}
+	halfwords := (f.Len + 1) / 2
+	for i := halfwords; i < 3; i++ {
+		base[i] = 0
+	}
+	out := make([]Encoding, 0, 2*len(f.Fields))
+	for _, fl := range f.Fields {
+		set := base
+		for _, b := range fl.Bits() {
+			if b/16 >= halfwords {
+				continue
+			}
+			set[b/16] |= 1 << (b % 16)
+		}
+		// The cleared case is the base itself, which derivation already used,
+		// so it only adds information when some other field is non-zero there.
+		// It is cheap and it is the case that matters, so include it anyway.
+		out = append(out, base, set)
+	}
+	return out
 }
 
 // FreeBits lists the bits a form leaves unconstrained within the halfwords it
