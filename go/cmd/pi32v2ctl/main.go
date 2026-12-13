@@ -68,6 +68,8 @@ func main() {
 		err = cmdFuzz(args)
 	case "sweep":
 		err = cmdSweep(args)
+	case "derive":
+		err = cmdDerive(args)
 	case "gaps":
 		err = cmdGaps(args)
 	case "bench":

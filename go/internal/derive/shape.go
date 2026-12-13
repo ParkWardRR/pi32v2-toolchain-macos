@@ -170,7 +170,7 @@ func Parse(text string) Rendering {
 		if !ok {
 			break
 		}
-		out.WriteString(text[last:lo])
+		writeLiteral(&out, text[last:lo])
 		tok := text[lo:hi]
 
 		s := Slot{Text: tok, Kind: kind, Start: lo, End: hi}
@@ -189,8 +189,23 @@ func Parse(text string) Rendering {
 		slots = append(slots, s)
 		last, i = hi, hi
 	}
-	out.WriteString(text[last:])
+	writeLiteral(&out, text[last:])
 	return Rendering{Template: out.String(), Slots: slots}
+}
+
+// writeLiteral copies text into a template, doubling any brace.
+//
+// This disassembly syntax prints register lists in braces — `[--sp] = {rets}`,
+// `[--r0] = {}` — in 1642 of the 65536 leading halfwords. An undoubled brace
+// would be indistinguishable from an operand placeholder, and `{0}` appearing
+// literally would be substituted with an operand that does not exist.
+func writeLiteral(out *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '{' || s[i] == '}' {
+			out.WriteByte(s[i])
+		}
+		out.WriteByte(s[i])
+	}
 }
 
 // SameForm reports whether two renderings are the same instruction differing
@@ -212,29 +227,64 @@ func (r Rendering) SameForm(o Rendering) bool {
 // used for each slot. A slot originally printed as hex is printed as hex, and
 // one printed in decimal in decimal, because the comparison in [Verify] is
 // against llvm-mc's own text.
+// Substitution is a single left-to-right scan rather than a sequence of
+// string replacements: a literal `{{0}}` in the template contains `{0}` as a
+// substring, so replacing placeholders by search would corrupt it.
 func (r Rendering) Render(vals []int64) string {
-	out := r.Template
-	for i, v := range vals {
-		if i >= len(r.Slots) {
-			break
+	var out strings.Builder
+	t := r.Template
+	for i := 0; i < len(t); {
+		switch {
+		case t[i] == '{' && i+1 < len(t) && t[i+1] == '{':
+			out.WriteByte('{')
+			i += 2
+		case t[i] == '}' && i+1 < len(t) && t[i+1] == '}':
+			out.WriteByte('}')
+			i += 2
+		case t[i] == '{':
+			j := i + 1
+			for j < len(t) && digit(t[j]) {
+				j++
+			}
+			if j > i+1 && j < len(t) && t[j] == '}' {
+				n, _ := strconv.Atoi(t[i+1 : j])
+				if n < len(vals) && n < len(r.Slots) {
+					out.WriteString(r.Slots[n].spell(vals[n]))
+				}
+				i = j + 1
+				continue
+			}
+			out.WriteByte(t[i])
+			i++
+		default:
+			out.WriteByte(t[i])
+			i++
 		}
-		out = strings.Replace(out, "{"+strconv.Itoa(i)+"}", r.Slots[i].spell(v), 1)
 	}
-	return out
+	return out.String()
 }
 
 // spell formats a value the way this slot was originally printed.
+//
+// Hex gets a lowercase `0x` and uppercase digits, which is not a guess: over
+// all 65536 halfword-0 values against four fillers, llvm-mc printed 2124 hex
+// literals with a letter digit, every one of them uppercase, and never a `0X`
+// prefix or a negative hex literal. Getting this backwards silently rejected
+// correct forms — a form whose immediate happened to render `0x1ee000` was
+// thrown out for disagreeing with `0x1EE000`, which is the same number.
+//
+// The negative branch cannot be reached by anything the oracle has been seen
+// to print, but a signed field spelled in hex would otherwise come out as
+// `0x-5`, so it is handled rather than left to produce nonsense.
 func (s Slot) spell(v int64) string {
 	switch {
 	case s.Kind == SlotReg:
 		return "r" + strconv.FormatInt(v, 10)
-	case strings.HasPrefix(s.Text, "0x"):
+	case strings.HasPrefix(s.Text, "0x"), strings.HasPrefix(s.Text, "0X"):
 		if v < 0 {
-			return "-0x" + strconv.FormatInt(-v, 16)
+			return "-0x" + strings.ToUpper(strconv.FormatInt(-v, 16))
 		}
-		return "0x" + strconv.FormatInt(v, 16)
-	case strings.HasPrefix(s.Text, "0X"):
-		return "0X" + strings.ToUpper(strconv.FormatInt(v, 16))
+		return "0x" + strings.ToUpper(strconv.FormatInt(v, 16))
 	default:
 		return strconv.FormatInt(v, 10)
 	}

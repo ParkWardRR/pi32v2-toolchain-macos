@@ -24,9 +24,13 @@ import (
 // does not reproduce the oracle's text on every one of them is rejected: the
 // derivation was wrong, and a wrong form is worse than a missing one because
 // it decodes confidently.
-func Verify(o Oracle, f *Form, n int, rng *rand.Rand) error {
+// On failure the offending encoding is returned alongside the error. It is the
+// most informative place to look next: it is a counterexample to the current
+// hypothesis, so re-probing from there, rather than from the base, is what
+// exposes a bit whose effect is invisible when the operands are all zero.
+func Verify(o Oracle, f *Form, n int, rng *rand.Rand) (Encoding, error) {
 	if n <= 0 {
-		return fmt.Errorf("verification needs at least one sample, got %d", n)
+		return Encoding{}, fmt.Errorf("verification needs at least one sample, got %d", n)
 	}
 	encs := make([]Encoding, 0, n)
 	for i := 0; i < n; i++ {
@@ -35,27 +39,27 @@ func Verify(o Oracle, f *Form, n int, rng *rand.Rand) error {
 
 	texts, lens, ok, err := o.Decode(encs)
 	if err != nil {
-		return err
+		return Encoding{}, err
 	}
 
 	f.Checked, f.Matched = 0, 0
 	for i, e := range encs {
 		f.Checked++
 		if !ok[i] {
-			return fmt.Errorf("the form covers %s but the oracle rejects it, so the mask is too wide", e)
+			return e, fmt.Errorf("the form covers %s but the oracle rejects it, so the mask is too wide", e)
 		}
 		if lens[i] != f.Len {
-			return fmt.Errorf("the form says %s is %d bytes but the oracle says %d",
+			return e, fmt.Errorf("the form says %s is %d bytes but the oracle says %d",
 				e, f.Len, lens[i])
 		}
 		want := texts[i]
 		got := f.Text(e)
 		if got != want {
-			return fmt.Errorf("%s renders as %q but the oracle says %q", e, got, want)
+			return e, fmt.Errorf("%s renders as %q but the oracle says %q", e, got, want)
 		}
 		f.Matched++
 	}
-	return nil
+	return Encoding{}, nil
 }
 
 // Sample returns a random encoding covered by the form: the fixed bits as the

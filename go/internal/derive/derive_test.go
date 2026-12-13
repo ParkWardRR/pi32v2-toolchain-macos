@@ -63,7 +63,8 @@ func TestDerivesASignedImmediateAndTwoRegisters(t *testing.T) {
 		Value: Encoding{0x4520, 0x0000, 0x0000},
 		Len:   4,
 	}
-	fields, ref, err := DeriveFields(o, Encoding{0x4520, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0x4520, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
@@ -99,7 +100,7 @@ func TestDerivesASignedImmediateAndTwoRegisters(t *testing.T) {
 	// the per-bit weights compose.
 	form.Render, form.Fields = ref, fields
 	form.Constants = map[int]int64{}
-	if err := Verify(o, form, 200, rand.New(rand.NewSource(1))); err != nil {
+	if _, err := Verify(o, form, 200, rand.New(rand.NewSource(1))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 	if form.Matched != 200 {
@@ -122,7 +123,8 @@ func isaScaledBranch(e Encoding) (string, int, bool) {
 func TestDerivesAScaledDisplacement(t *testing.T) {
 	o := &fakeOracle{isa: isaScaledBranch}
 	form := &Form{Mask: Encoding{0xffff, 0, 0}, Value: Encoding{0xff0c, 0, 0}, Len: 6}
-	fields, ref, err := DeriveFields(o, Encoding{0xff0c, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0xff0c, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
@@ -147,7 +149,7 @@ func TestDerivesAScaledDisplacement(t *testing.T) {
 	}
 
 	form.Render, form.Fields, form.Constants = ref, fields, map[int]int64{}
-	if err := Verify(o, form, 200, rand.New(rand.NewSource(2))); err != nil {
+	if _, err := Verify(o, form, 200, rand.New(rand.NewSource(2))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -172,7 +174,8 @@ func TestDerivesANonContiguousField(t *testing.T) {
 	o := &fakeOracle{isa: isaSplitField}
 	form := &Form{Mask: Encoding{0x0ff0, 0, 0}, Value: Encoding{0x0770, 0, 0}, Len: 2}
 
-	fields, ref, err := DeriveFields(o, Encoding{0x0770, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0x0770, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
@@ -188,7 +191,7 @@ func TestDerivesANonContiguousField(t *testing.T) {
 	}
 
 	form.Render, form.Fields, form.Constants = ref, fields, map[int]int64{}
-	if err := Verify(o, form, 300, rand.New(rand.NewSource(3))); err != nil {
+	if _, err := Verify(o, form, 300, rand.New(rand.NewSource(3))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 	_ = ref
@@ -207,7 +210,8 @@ func isaIgnoredBit(e Encoding) (string, int, bool) {
 func TestIgnoredBitsAreNotAttributedToAField(t *testing.T) {
 	o := &fakeOracle{isa: isaIgnoredBit}
 	form := &Form{Mask: Encoding{0xfff0, 0, 0}, Value: Encoding{0x3330, 0, 0}, Len: 2}
-	fields, ref, err := DeriveFields(o, Encoding{0x3330, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0x3330, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
@@ -219,7 +223,7 @@ func TestIgnoredBitsAreNotAttributedToAField(t *testing.T) {
 	}
 
 	form.Render, form.Fields, form.Constants = ref, fields, map[int]int64{}
-	if err := Verify(o, form, 200, rand.New(rand.NewSource(4))); err != nil {
+	if _, err := Verify(o, form, 200, rand.New(rand.NewSource(4))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -236,7 +240,8 @@ func isaRepeatedOperand(e Encoding) (string, int, bool) {
 func TestDerivesAFieldRenderedTwice(t *testing.T) {
 	o := &fakeOracle{isa: isaRepeatedOperand}
 	form := &Form{Mask: Encoding{0xfff0, 0, 0}, Value: Encoding{0x9990, 0, 0}, Len: 2}
-	fields, ref, err := DeriveFields(o, Encoding{0x9990, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0x9990, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
@@ -244,7 +249,7 @@ func TestDerivesAFieldRenderedTwice(t *testing.T) {
 		t.Fatalf("got %d fields, want 2 — the same bits feed both slots", len(fields))
 	}
 	form.Render, form.Fields, form.Constants = ref, fields, map[int]int64{}
-	if err := Verify(o, form, 200, rand.New(rand.NewSource(5))); err != nil {
+	if _, err := Verify(o, form, 200, rand.New(rand.NewSource(5))); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -267,13 +272,14 @@ func isaNonLinear(e Encoding) (string, int, bool) {
 func TestVerifyRejectsAFormThatIsOnlyRightOneBitAtATime(t *testing.T) {
 	o := &fakeOracle{isa: isaNonLinear}
 	form := &Form{Mask: Encoding{0xffff, 0, 0}, Value: Encoding{0xabcd, 0, 0}, Len: 4}
-	fields, ref, err := DeriveFields(o, Encoding{0xabcd, 0, 0}, form.FreeBits())
+	d, err := Derive(o, Encoding{0xabcd, 0, 0}, form.FreeBits())
+	fields, ref := d.Fields, d.Render
 	if err != nil {
 		t.Fatalf("DeriveFields: %v", err)
 	}
 	form.Render, form.Fields, form.Constants = ref, fields, map[int]int64{}
 
-	err = Verify(o, form, 200, rand.New(rand.NewSource(6)))
+	_, err = Verify(o, form, 200, rand.New(rand.NewSource(6)))
 	if err == nil {
 		t.Fatal("a non-linear field verified, so Verify is not actually checking composition")
 	}
@@ -282,18 +288,84 @@ func TestVerifyRejectsAFormThatIsOnlyRightOneBitAtATime(t *testing.T) {
 	}
 }
 
-// A mask wider than the real opcode must be caught, not papered over: it
-// would make the form match encodings that are something else entirely.
-func TestDeriveRejectsAMaskThatIsTooWide(t *testing.T) {
+// A mask wider than the real opcode must be detected and narrowed, not
+// papered over: left alone it would make the form match encodings that are
+// something else entirely.
+func TestDeriveReportsBitsThatBelongToTheOpcode(t *testing.T) {
 	o := &fakeOracle{isa: isaSignedImm} // requires halfword 0 == 0x452_
-	// Claim bits 4..7 are free when they are part of the opcode.
-	form := &Form{Mask: Encoding{0xff00, 0, 0}, Value: Encoding{0x4500, 0, 0}, Len: 4}
-	_, _, err := DeriveFields(o, Encoding{0x4520, 0, 0}, form.FreeBits())
-	if err == nil {
-		t.Fatal("a too-wide mask was accepted")
+	// Claim every bit is free. Bits 0..3 really are (they select rd); bits
+	// 4..15 are the opcode and must come back as such.
+	form := &Form{Mask: Encoding{0x0000, 0, 0}, Value: Encoding{0x0000, 0, 0}, Len: 4}
+	base := Encoding{0x4520, 0, 0}
+	d, err := Derive(o, base, form.FreeBits())
+	fields, opcodeBits := d.Fields, d.Opcode
+	if err != nil {
+		t.Fatalf("DeriveFields: %v", err)
 	}
-	if !strings.Contains(err.Error(), "not free") {
-		t.Errorf("error should say the bit is not free: %v", err)
+	if len(opcodeBits) == 0 {
+		t.Fatal("no opcode bits reported for a mask that leaves the opcode free")
+	}
+	// Every bit of halfword 0 above the low nibble must come back as opcode.
+	for b := 4; b < 16; b++ {
+		found := false
+		for _, ob := range opcodeBits {
+			if ob == b {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("bit %d belongs to the opcode but was not reported", b)
+		}
+	}
+
+	// Narrowing must then produce a form that verifies.
+	form.Narrow(opcodeBits, base)
+	if form.Mask[0] != 0xfff0 || form.Value[0] != 0x4520 {
+		t.Fatalf("after narrowing, mask=%#04x value=%#04x; want 0xfff0/0x4520",
+			form.Mask[0], form.Value[0])
+	}
+	form.Fields = fields
+	d2, err := Derive(o, base, form.FreeBits())
+	ref := d2.Render
+	if err != nil {
+		t.Fatalf("re-derivation after narrowing: %v", err)
+	}
+	form.Render, form.Constants = ref, map[int]int64{}
+	if _, err := Verify(o, form, 100, rand.New(rand.NewSource(9))); err != nil {
+		t.Fatalf("Verify after narrowing: %v", err)
+	}
+}
+
+// Register-list syntax prints literal braces, which must survive a parse and
+// render round trip without being mistaken for an operand placeholder.
+func TestLiteralBracesSurviveRoundTrip(t *testing.T) {
+	for _, text := range []string{
+		"[--sp] = {rets} (c)",
+		"[--r0] = {}",
+		"{r0} = [sp++]",
+		"x = {0} literal",
+	} {
+		r := Parse(text)
+		vals := make([]int64, len(r.Slots))
+		for i, s := range r.Slots {
+			vals[i] = s.Num
+		}
+		if got := r.Render(vals); got != text {
+			t.Errorf("round trip of %q gave %q (template %q)", text, got, r.Template)
+		}
+	}
+}
+
+// Two register lists differing only in their registers must still be one
+// form, and one with a literal `{0}` must not swallow an operand.
+func TestBraceTemplatesStayDistinct(t *testing.T) {
+	a := Parse("[--r0] = {}")
+	b := Parse("[--r5] = {}")
+	if !a.SameForm(b) {
+		t.Errorf("same form read differently: %q vs %q", a.Template, b.Template)
+	}
+	if c := Parse("[--r0] = {rets}"); a.SameForm(c) {
+		t.Errorf("different register lists read as one form: %q vs %q", a.Template, c.Template)
 	}
 }
 
@@ -301,7 +373,7 @@ func TestVerifyRejectsAFormCoveringUndecodableEncodings(t *testing.T) {
 	o := &fakeOracle{isa: isaScaledBranch} // only 0xff0c decodes
 	form := &Form{Mask: Encoding{0xfff0, 0, 0}, Value: Encoding{0xff00, 0, 0}, Len: 6,
 		Render: Rendering{Template: "x"}, Constants: map[int]int64{}}
-	err := Verify(o, form, 50, rand.New(rand.NewSource(7)))
+	_, err := Verify(o, form, 50, rand.New(rand.NewSource(7)))
 	if err == nil {
 		t.Fatal("a form covering undecodable encodings verified")
 	}

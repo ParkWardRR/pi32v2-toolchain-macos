@@ -59,6 +59,16 @@ type Field struct {
 	Weights map[int]int64
 	// Base is the operand's value when every bit in Weights is clear.
 	Base int64
+	// Packed, when set, replaces the linear model entirely: the operand is
+	// decoded by an expanded-immediate rule reading halfword PackedHW.
+	// Weights and Base are then unused. See packed.go.
+	Packed   PackedRule
+	PackedHW int
+	// ZeroMeans, when non-zero, is the operand's value when every bit of the
+	// field is clear. The weights still apply to every other value, and Base
+	// is unused. Shift and rotate counts use this: the field holds 1..2^w and
+	// spells 2^w as zero. See zerofull.go.
+	ZeroMeans int64
 }
 
 // Bits lists the field's bits, low to high.
@@ -73,6 +83,21 @@ func (f Field) Bits() []int {
 
 // Eval computes the operand's value for an encoding.
 func (f Field) Eval(e Encoding) int64 {
+	if f.Packed != PackedNone {
+		return EvalPacked(f.Packed, e[f.PackedHW])
+	}
+	if f.ZeroMeans != 0 {
+		v := int64(0)
+		for b, w := range f.Weights {
+			if e.Bit(b) {
+				v += w
+			}
+		}
+		if v == 0 {
+			return f.ZeroMeans
+		}
+		return v
+	}
 	v := f.Base
 	for b, w := range f.Weights {
 		if e.Bit(b) {
@@ -127,7 +152,28 @@ type Oracle interface {
 	Decode(encs []Encoding) (texts []string, lens []int, ok []bool, err error)
 }
 
-// DeriveFields recovers the operand field layout of one form.
+// Derivation is everything one field-derivation pass learned about a form.
+type Derivation struct {
+	// Fields are the operand layouts, one per slot that any bit feeds.
+	Fields []Field
+	// Opcode lists bits that turned out to select the instruction rather than
+	// feed an operand: flipping one stopped the encoding decoding, changed its
+	// length, or changed which instruction it was.
+	Opcode []int
+	// Ignored lists bits that changed nothing visible.
+	//
+	// These are the dangerous ones. A bit can be a genuine don't-care, or it
+	// can be a mode bit whose two settings happen to agree at this particular
+	// base — a flag choosing between two readings of an immediate agrees
+	// perfectly when that immediate is zero, and the base usually has it zero.
+	// Single-bit probing cannot tell those apart, so they are reported for the
+	// caller to re-examine if the form fails verification.
+	Ignored []int
+	// Render is the template and the original slot spellings.
+	Render Rendering
+}
+
+// Derive recovers the operand field layout of one form.
 //
 // base must be an encoding the oracle decodes. free is the set of bits that
 // may vary within the form — the operand bits of halfword 0 plus every bit of
@@ -138,7 +184,14 @@ type Oracle interface {
 // independent per-bit effects. That is only a complete description if the
 // bits really are independent, which is why [Verify] then checks the
 // hypothesis against encodings with many bits set at once.
-func DeriveFields(o Oracle, base Encoding, free []int) ([]Field, Rendering, error) {
+// Opcode bits are returned rather than treated as an error. The first version
+// of this errored on them, on the assumption that halfword 0 held the opcode
+// and the later halfwords held operands. That is false: a four-byte
+// instruction's halfword 1 routinely carries opcode-extension bits, and
+// 352 of 566 attempted forms were rejected for it. The caller narrows the
+// form's mask to fix those bits and the form then covers the subset that
+// shares them.
+func Derive(o Oracle, base Encoding, free []int) (Derivation, error) {
 	probes := make([]Encoding, 0, len(free)+1)
 	probes = append(probes, base)
 	for _, b := range free {
@@ -155,13 +208,14 @@ func DeriveFields(o Oracle, base Encoding, free []int) ([]Field, Rendering, erro
 
 	texts, lens, ok, err := o.Decode(probes)
 	if err != nil {
-		return nil, Rendering{}, err
+		return Derivation{}, err
 	}
 	if !ok[0] {
-		return nil, Rendering{}, fmt.Errorf("base encoding %s does not decode", base)
+		return Derivation{}, fmt.Errorf("base encoding %s does not decode", base)
 	}
 	ref := Parse(texts[0])
 	refLen := lens[0]
+	var opcodeBits, ignored []int
 
 	// One field per slot, accumulating weights.
 	fields := make([]Field, len(ref.Slots))
@@ -171,24 +225,18 @@ func DeriveFields(o Oracle, base Encoding, free []int) ([]Field, Rendering, erro
 
 	for i, b := range free {
 		p := i + 1
-		if !ok[p] {
-			// Flipping this bit makes the encoding invalid, so it is not an
-			// operand bit: it is part of the opcode and the caller's `free`
-			// set was too wide. Reported as an error rather than silently
-			// narrowed, because a form whose mask is wrong will over-match.
-			return nil, Rendering{}, fmt.Errorf(
-				"bit %d of %s is not free: clearing or setting it stops the encoding decoding", b, base)
-		}
-		if lens[p] != refLen {
-			return nil, Rendering{}, fmt.Errorf(
-				"bit %d of %s changes the instruction length from %d to %d, so it is an opcode bit",
-				b, base, refLen, lens[p])
+		// Three ways a bit turns out not to be an operand bit: flipping it
+		// stops the encoding decoding, changes the instruction's length, or
+		// changes which instruction it is. All three mean the same thing —
+		// the bit is part of the opcode and the form must fix it.
+		if !ok[p] || lens[p] != refLen {
+			opcodeBits = append(opcodeBits, b)
+			continue
 		}
 		got := Parse(texts[p])
 		if !ref.SameForm(got) {
-			return nil, Rendering{}, fmt.Errorf(
-				"bit %d of %s changes the instruction from %q to %q, so it is an opcode bit",
-				b, base, ref.Template, got.Template)
+			opcodeBits = append(opcodeBits, b)
+			continue
 		}
 
 		// Whichever slots moved, this bit feeds. Usually exactly one, but an
@@ -206,9 +254,10 @@ func DeriveFields(o Oracle, base Encoding, free []int) ([]Field, Rendering, erro
 			}
 		}
 		if !changed {
-			// A free bit that changes nothing visible. It is genuinely
-			// ignored by the decoder for this form -- a don't-care -- which
-			// is fine and must simply not be attributed to any field.
+			// A free bit that changes nothing visible. It is not attributed to
+			// any field, but it is recorded: see Derivation.Ignored for why
+			// this is the category to be suspicious of.
+			ignored = append(ignored, b)
 			continue
 		}
 	}
@@ -232,7 +281,21 @@ func DeriveFields(o Oracle, base Encoding, free []int) ([]Field, Rendering, erro
 			out = append(out, f)
 		}
 	}
-	return out, ref, nil
+	return Derivation{Fields: out, Opcode: opcodeBits, Ignored: ignored, Render: ref}, nil
+}
+
+// Narrow fixes the given bits at their value in base, shrinking the form to
+// the encodings that share them.
+func (f *Form) Narrow(bits []int, base Encoding) {
+	for _, b := range bits {
+		hw, bit := b/16, uint(b%16)
+		f.Mask[hw] |= 1 << bit
+		if base.Bit(b) {
+			f.Value[hw] |= 1 << bit
+		} else {
+			f.Value[hw] &^= 1 << bit
+		}
+	}
 }
 
 // Form is a derived instruction form: which encodings it covers, how long it
