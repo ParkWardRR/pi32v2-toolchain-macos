@@ -298,7 +298,10 @@ fn parse_hex_bytes(line: &str, out: &mut Vec<u8>) -> bool {
         if tok.starts_with('#') || tok.starts_with("//") {
             break;
         }
-        let t = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
+        let t = tok
+            .strip_prefix("0x")
+            .or_else(|| tok.strip_prefix("0X"))
+            .unwrap_or(tok);
         if t.is_empty() || t.len() % 2 != 0 {
             return false;
         }
@@ -839,7 +842,10 @@ mod tests {
     fn classify_reports_consumed_bytes() {
         let lines = classify("0x10 0x1c 0x00 0x00 0x00 0x00\n");
         let f: Vec<&str> = lines[0].split('|').collect();
-        assert_eq!(f[2], "10 1c", "a 2-byte form must report 2 bytes: {lines:?}");
+        assert_eq!(
+            f[2], "10 1c",
+            "a 2-byte form must report 2 bytes: {lines:?}"
+        );
         assert_eq!(f[3], "forced");
         assert!(!f[4].is_empty(), "a decode must carry its disassembly");
     }
