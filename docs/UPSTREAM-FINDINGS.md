@@ -26,6 +26,45 @@ against the ones `pi32d`'s tables were generated from, and `verify -with-ghidra`
 refuses to run if they differ, so "Ghidra agrees" below means Ghidra reading
 *this* commit. Every finding here has cleared that bar.
 
+## First: most of finding 4 is already fixed in an open pull request
+
+[PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1), "Add and fix various
+definitions", is open and unmerged. It more than doubles the form count, from
+326 to 838, and it closes **94% of the coverage gap in finding 4**. Anything
+filed against `main` has to say so, or it is reporting work somebody has already
+done.
+
+Measured by extracting PR #1's branch (`4ceefa9`) into the same IR, rebuilding
+`pi32d` from it, and re-running the same probe set:
+
+| | `main` `e1bd070` | PR #1 `4ceefa9` |
+|---|---|---|
+| agrees with the vendor | 88.10% | **91.74%** |
+| coverage gap — vendor decodes, spec silent | 35,703 probes / **6,249** opcodes | 1,534 / **357** |
+| spec decodes, vendor rejects | 11,003 / 2,000 | 30,795 / **5,344** |
+| width disagreement | 96 / **16** | 132 / **28** |
+
+Before trusting any of that, the PR's spec was installed into Ghidra and
+`verify -with-ghidra` run against it: 36/36 agreement on a compiled program with
+the module hash-check passing, so `pi32d`'s reading of PR #1 is faithful and the
+numbers describe the PR rather than this project's extractor.
+
+How each finding stands against the PR:
+
+| finding | under PR #1 |
+|---|---|
+| 1, 1b — `packedimm12` | **untouched.** The PR does not modify any `packedimm12:` or `notpackedimm12:` production. |
+| 2 — `0xff__` width | **partly fixed, partly worsened.** 4 of the 16 are fixed (`0xff0a`, `0xff0c`, `0xff2c`, `0xff2d` — `0c ff 00 00 00 00` now reads `jg r0,#0x0,…` at 6 bytes, confirmed in Ghidra). 12 remain, and 16 new ones appear at `0xff40`–`0xff4f`, the same shape with `xor [r#+#], #` over `if (r# ?? r#) goto`. Net 16 → 28. |
+| 3 — double-word displacement | not examined against the PR. |
+| 4 — 6,249 missing opcodes | **94% closed.** 6,249 → 357 opcodes. |
+| 5 — unreachable parallel form | **half fixed.** The PR removes the duplicate `delayslot(1)`, which is the second half of the finding. The form is still at `group=6`, so it is still unreachable. |
+
+The third row of the first table deserves a caveat: "spec decodes, vendor
+rejects" is much weaker evidence than the other direction. `llvm-mc` refusing an
+encoding shows its tables have no entry, not that the silicon rejects it, and a
+vendor assembler need not implement everything the hardware accepts. It is noted
+as an observation, not claimed as a defect.
+
 ---
 
 ## 1. `packedimm12` decodes two of its four selectors wrong
