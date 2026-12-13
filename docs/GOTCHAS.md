@@ -69,6 +69,27 @@ Now branch targets print as real firmware addresses and `--start-address`
 accepts the address you read from a pointer table. Carve the window with
 `file_offset = vaddr - load_base` for the image you are reading.
 
+**`pi32v2ctl disasm` is that recipe, subtraction included** — getting
+`vaddr - load_base` wrong by hand is the other easy way to produce a confident,
+wrong listing:
+
+```sh
+pi32v2ctl disasm flash.bin -at 0x0200d9d8 -len 0x68 -load-base 0x02000000
+```
+
+It prints the carve it performed above the listing, so a wrong `-load-base`
+shows up as a window at an address you did not ask about, rather than as
+plausible instructions. `-pi32d` decodes with this repository's own
+disassembler instead: no installed compiler needed, and branch targets print as
+absolute addresses rather than as `<.text+offset>`.
+
+Addresses have to be written `0x…`. A bare `0200d9d8` is refused rather than
+read as decimal — reading it as decimal would disassemble a window 200 MB from
+the one you meant, and nothing in the output would say so. An odd `-at` is
+warned about for the same reason: pi32v2 instructions are 2, 4 or 6 bytes, so
+an odd address is not an instruction boundary and the listing from one is
+fiction.
+
 ### A firmware component can be compressed, and a string search just says nothing
 
 Not a toolchain bug, but it has cost more than any bug here. JieLi images mark

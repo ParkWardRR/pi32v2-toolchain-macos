@@ -15,6 +15,26 @@ disagreements and over-matches, which no derived form can reach.
 
 ### Added
 
+- **`pi32v2ctl disasm`** — disassembles a window of a firmware image **at its
+  true load address**, closing [#1](https://github.com/ParkWardRR/pi32v2-toolchain-macos/issues/1).
+  `verify -bin` lands a raw blob at address 0, which is right for a boundary
+  comparison and useless for reading firmware: every `call` and `goto` resolves
+  relative to 0, so no target means anything and a disassembled function cannot
+  be matched against a pointer read out of a table in the image. This places
+  the bytes with `.incbin` and an `ld.lld` linker script — `llvm-objcopy` is not
+  a way in, it rejects `-O elf32-pi32v2` — and does the
+  `file_offset = vaddr - load_base` carve itself, since getting that
+  subtraction wrong by hand is the other easy way to produce a confident, wrong
+  listing. The carve it performed is printed above the listing. `-pi32d`
+  decodes with this repository's own disassembler instead, needing no installed
+  compiler and printing branch targets as absolute addresses rather than as
+  `<.text+offset>`.
+
+  Addresses must be written `0x…`: a bare `0200d9d8` is refused rather than
+  read as decimal, and an odd `-at` is warned about, because pi32v2
+  instructions are 2, 4 or 6 bytes wide and a listing from a non-boundary is
+  fiction rather than one wrong line.
+
 - **Two gotchas from using this toolchain on a real firmware trace**
   ([`docs/GOTCHAS.md`](docs/GOTCHAS.md)). First, a recipe for disassembling a
   raw firmware window **at its true load address** — `.incbin` plus an `ld.lld`

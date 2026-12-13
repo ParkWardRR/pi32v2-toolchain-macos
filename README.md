@@ -74,6 +74,24 @@ For the optional third opinion, install the SLEIGH module at the same pinned com
 ./pi32v2ctl verify -with-ghidra            # llvm-objdump vs pi32d vs Ghidra
 ```
 
+## Reading real firmware
+
+```sh
+./pi32v2ctl disasm flash.bin -at 0x0200d9d8 -len 0x68 -load-base 0x02000000
+```
+
+**`disasm` places the window at its real load address.** `verify -bin` lands a
+blob at address 0, which is right for a boundary comparison and useless for
+reading: every `call` and `goto` resolves relative to 0, so no target means
+anything, and a disassembled function cannot be matched against a pointer read
+out of a table in the image. `disasm` places the bytes with `.incbin` and an
+`ld.lld` linker script, and does the `file_offset = vaddr - load_base` carve
+itself — getting that subtraction wrong by hand is the other easy way to get a
+confident, wrong listing, so the carve is printed above the listing. Addresses
+must be written `0x…`; a bare `0200d9d8` is refused rather than read as
+decimal. `-pi32d` decodes with `pi32d` instead, which needs no installed
+compiler and prints branch targets as absolute addresses.
+
 ## The instruction set at a glance
 
 There is no public documentation for this ISA, so here is the shape of it — the encoding, the dispatch, and one real instruction taken apart.
@@ -406,7 +424,7 @@ crates/pi32v2-isa/extensions/ derived.ext — forms the specification lacks,
 crates/pi32v2-dis/            decoder, NEON paths, block framing, sweep
 crates/pi32v2-cli/            pi32d
 go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · sweep · bench
-                              · gaps · derive
+                              · gaps · derive · disasm
 go/internal/derive/           form derivation, and the gate that makes it
                               trustworthy: verify before believing
 go/internal/oracle/           llvm-mc as a bulk oracle, with the stream
@@ -466,6 +484,7 @@ Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most tim
 - **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first.
 - **Ghidra rejects paths with a dot-prefixed element** and resolves script bundles through a real path, so `/tmp` on macOS fails with what reads like a Java compile error.
 - **A raw-binary import isn't disassembled** — the analyzer marks nothing as code.
+- **Reassembling at address 0 hides every call target** — right for a boundary comparison, useless for reading firmware. `pi32v2ctl disasm` places the window at its real load address instead.
 
 ## Contributing
 
