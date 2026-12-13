@@ -7,6 +7,7 @@
 //! operands, how operands are computed, and how the result is printed — and
 //! discards the p-code semantics entirely. See `ROADMAP.md` §1.3.
 
+use crate::sem::{Macro, Stmt};
 use serde::{Deserialize, Serialize};
 
 /// Where in the upstream spec something came from, so every generated line
@@ -203,6 +204,18 @@ pub struct Form {
     /// are supplied by a subtable. Only 3 forms use this.
     #[serde(default)]
     pub ellipsis: bool,
+    /// The p-code semantic block, verbatim, without its outer braces.
+    ///
+    /// Kept as source text alongside the parsed [Form::semantics] so that a
+    /// reader of the IR can check the parse against what the specification
+    /// actually says. An emulator generated from a misparsed body is wrong in
+    /// a way no test of the generated code would reveal.
+    #[serde(default)]
+    pub semantics_src: String,
+    /// The same block, parsed. Empty for a form with no semantics, which is
+    /// legal: `{}` means the instruction has no effect SLEIGH models.
+    #[serde(default)]
+    pub semantics: Vec<Stmt>,
     pub src: SrcRef,
 }
 
@@ -232,6 +245,11 @@ pub struct Isa {
     pub attaches: Vec<Attach>,
     pub forms: Vec<Form>,
     pub subtables: Vec<Subtable>,
+    /// `macro` definitions, in declaration order. Kept in the IR rather than
+    /// expanded away so that a reader can see what a body was expanded from;
+    /// the bodies in [Form::semantics] are already expanded.
+    #[serde(default)]
+    pub macros: Vec<Macro>,
     /// Constructs encountered and deliberately not modelled, with the reason.
     /// Non-empty is normal; unexpected entries are a signal that upstream
     /// changed.

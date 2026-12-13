@@ -111,6 +111,9 @@ impl Parser {
         if t.starts_with("attach variables") {
             return self.attach_variables(t, &line.src);
         }
+        if t.starts_with("macro ") {
+            return self.define_macro(t, &line.src);
+        }
 
         // ── declarations a disassembler does not need ──────────────────
         for (prefix, why) in [
@@ -121,11 +124,17 @@ impl Parser {
                 "define register",
                 "register names come from attach variables",
             ),
-            ("define pcodeop", "p-code semantics are not modelled"),
+            // The 21 userops are opaque by definition: `define pcodeop` says
+            // only that a name exists. Call sites are kept as
+            // [crate::sem::Stmt::UserOp] so a consumer can trap on them, which
+            // is all that can honestly be done with them.
+            (
+                "define pcodeop",
+                "an opaque userop; call sites are kept by name",
+            ),
             ("define bitrange", "unused by this spec"),
             ("attach names", "unused by this spec"),
             ("attach values", "unused by this spec"),
-            ("macro ", "p-code macro, semantics not modelled"),
             ("with ", "unused by this spec"),
         ] {
             if t.starts_with(prefix) {
@@ -239,6 +248,42 @@ impl Parser {
         Ok(())
     }
 
+    /// Parse `macro name(p1, p2) { body }`.
+    ///
+    /// Order matters: a macro must be defined before its call sites are
+    /// parsed, which the specification's include order guarantees and which
+    /// this relies on rather than checking, since a forward reference would
+    /// surface as an unparseable call rather than as silence.
+    fn define_macro(&mut self, t: &str, src: &SrcRef) -> Result<(), String> {
+        let rest = t
+            .strip_prefix("macro ")
+            .ok_or_else(|| format!("{src}: malformed macro"))?;
+        let open = rest
+            .find('(')
+            .ok_or_else(|| format!("{src}: macro without a parameter list"))?;
+        let close = rest
+            .find(')')
+            .ok_or_else(|| format!("{src}: macro parameter list is not closed"))?;
+        let name = rest[..open].trim().to_string();
+        let params: Vec<String> = rest[open + 1..close]
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let body = body_after(&rest[close + 1..]);
+        // Macros may call earlier macros -- `push` calls `putreg` -- so expand
+        // the body now, against what is already defined.
+        let body = crate::sem::expand_macros(&body, &self.isa.macros)
+            .map_err(|e| format!("{src}: in macro {name}: {e}"))?;
+        self.isa.macros.push(crate::sem::Macro {
+            name,
+            params,
+            body,
+            src: src.clone(),
+        });
+        Ok(())
+    }
+
     // ───────────────────────────── forms ──────────────────────────────
 
     /// Parse `<display> is <pattern> [<actions>] { <semantics> }`.
@@ -255,7 +300,7 @@ impl Parser {
             return Ok(None);
         };
 
-        let (pattern_src, action_src) = split_pattern_actions(after);
+        let (pattern_src, action_src, semantics_src) = split_pattern_actions(after);
 
         // Patterns built on `epsilon` match no bits at all; they exist purely
         // to run a context side effect. The decoder implements those four
@@ -284,12 +329,21 @@ impl Parser {
 
         let (mnemonic, display) = parse_display(display_src);
 
+        // The semantic body is parsed after macro expansion, since the macros
+        // are statement lists and a call site is a statement position.
+        let expanded = crate::sem::expand_macros(&semantics_src, &self.isa.macros)
+            .map_err(|e| format!("{}:{}: {e}", src.file, src.line))?;
+        let semantics = crate::sem::parse_body(&expanded)
+            .map_err(|e| format!("{}:{}: {e}", src.file, src.line))?;
+
         Ok(Some(Form {
             mnemonic,
             display,
             segments,
             actions,
             ellipsis,
+            semantics_src,
+            semantics,
             src: src.clone(),
         }))
     }
@@ -516,7 +570,7 @@ fn split_is(s: &str) -> Option<(&str, &str)> {
 
 /// Split the text after ` is ` into the pattern and the optional
 /// disassembly-action block, discarding the `{...}` semantics.
-fn split_pattern_actions(s: &str) -> (String, Option<String>) {
+fn split_pattern_actions(s: &str) -> (String, Option<String>, String) {
     let b = s.as_bytes();
     let mut paren = 0i32;
     let mut in_str = false;
@@ -527,7 +581,7 @@ fn split_pattern_actions(s: &str) -> (String, Option<String>) {
             b'(' => paren += 1,
             b')' => paren -= 1,
             b'[' if paren == 0 => {
-                // Actions run to the matching `]`.
+                // Actions run to the matching `]`, and the semantics follow.
                 let mut depth = 0i32;
                 for (j, &d) in b[i..].iter().enumerate() {
                     match d {
@@ -535,19 +589,56 @@ fn split_pattern_actions(s: &str) -> (String, Option<String>) {
                         b']' => {
                             depth -= 1;
                             if depth == 0 {
-                                return (s[..i].to_string(), Some(s[i + 1..i + j].to_string()));
+                                return (
+                                    s[..i].to_string(),
+                                    Some(s[i + 1..i + j].to_string()),
+                                    body_after(&s[i + j + 1..]),
+                                );
                             }
                         }
                         _ => {}
                     }
                 }
-                return (s[..i].to_string(), Some(s[i + 1..].to_string()));
+                return (
+                    s[..i].to_string(),
+                    Some(s[i + 1..].to_string()),
+                    String::new(),
+                );
             }
-            b'{' if paren == 0 => return (s[..i].to_string(), None),
+            b'{' if paren == 0 => {
+                return (s[..i].to_string(), None, body_after(&s[i..]));
+            }
             _ => {}
         }
     }
-    (s.to_string(), None)
+    (s.to_string(), None, String::new())
+}
+
+/// The contents of the first brace-delimited block in `s`, without its outer
+/// braces.
+///
+/// Braces nest: a semantic body contains none in this specification, but
+/// nesting is cheap to handle and getting it wrong would silently truncate a
+/// body at its first inner `}`.
+fn body_after(s: &str) -> String {
+    let b = s.as_bytes();
+    let Some(open) = b.iter().position(|&c| c == b'{') else {
+        return String::new();
+    };
+    let mut depth = 0i32;
+    for (i, &c) in b[open..].iter().enumerate() {
+        match c {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return s[open + 1..open + i].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    s[open + 1..].to_string()
 }
 
 /// Split on a separator at paren/bracket/string depth zero.
@@ -731,18 +822,36 @@ mod tests {
     }
 
     #[test]
-    fn separates_pattern_from_actions() {
-        let (pat, act) =
+    fn separates_pattern_from_actions_and_semantics() {
+        let (pat, act, sem) =
             split_pattern_actions("group=1 & ins0607=3 & regAl [ imm8 = (imm0305s << 5); ] { x }");
         assert!(pat.contains("ins0607=3"));
         assert_eq!(act.unwrap().trim(), "imm8 = (imm0305s << 5);");
+        assert_eq!(sem.trim(), "x");
     }
 
     #[test]
-    fn pattern_with_no_actions_drops_semantics() {
-        let (pat, act) = split_pattern_actions("group=0 & ins0012=0x0000 { nop(); }");
+    fn pattern_with_no_actions_still_yields_its_semantics() {
+        let (pat, act, sem) = split_pattern_actions("group=0 & ins0012=0x0000 { nop(); }");
         assert_eq!(pat.trim(), "group=0 & ins0012=0x0000");
         assert!(act.is_none());
+        assert_eq!(sem.trim(), "nop();");
+    }
+
+    /// The display section can contain a literal `{` -- the if/then/else forms
+    /// print one -- so the body must be found after the pattern, not by
+    /// scanning the whole constructor for the first brace.
+    #[test]
+    fn a_literal_brace_in_the_display_is_not_mistaken_for_the_body() {
+        let (_, _, sem) = split_pattern_actions("group=7 & ins0411=0xa1 { cres = 1; }");
+        assert_eq!(sem.trim(), "cres = 1;");
+    }
+
+    /// A body is delimited by its own braces, not by the first `}` seen.
+    #[test]
+    fn body_extraction_respects_nesting() {
+        assert_eq!(body_after(" { a; { b; } c; } tail"), " a; { b; } c; ");
+        assert_eq!(body_after("no braces"), "");
     }
 
     #[test]

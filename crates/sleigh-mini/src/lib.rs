@@ -43,6 +43,7 @@ pub mod expr;
 pub mod ir;
 pub mod parse;
 pub mod preprocess;
+pub mod sem;
 
 pub use ir::Isa;
 
