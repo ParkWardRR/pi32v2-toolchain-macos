@@ -10,7 +10,7 @@ reproducers. **Filed** — see the status table below.
 |---|---|
 | 1, 1b — `packedimm12` selectors and double complement | [PR #3](https://github.com/quarkslab/ghidra-jieli/pull/3), with the fix |
 | 2 — `0xff__` width over-match | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799) |
-| 3 — double-word displacement | not filed; wants a closer reading first |
+| 3 — double-word displacement | fields identified; fixed in PR #1 already, so the remaining gap went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
 | 4 — coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not an issue — PR #1 closes 94% of it |
 | 5 — unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
 
@@ -208,8 +208,8 @@ not a narrow edge case.
 **Severity:** points the reader 64 KB away from the real access
 **Found by:** `pi32v2ctl gaps -values`
 
-The halfword-0 part of the displacement appears to be placed at the wrong bit
-position, scaling the offset by 256.
+The halfword-0 part of the displacement is placed 8 bits too high, scaling the
+offset by 256.
 
 ```
 51 ec 00 00   llvm-mc:       r1_r0 = d[r0+256]
@@ -222,13 +222,78 @@ position, scaling the offset by 256.
               specification: ldw r0_r1, [r0 + 0x10100]
 ```
 
-The low bits track each other (`+4` in both; `+0x100` against `+16`); the
-halfword-0 contribution does not. Both the load and the store form are
-affected, and the specification has no reading at all for the post-increment
-variant (`51 ec 02 00`, `r1_r0 = d[++r0=256]`).
+### The misplaced fields
 
-This one has had the least scrutiny of the five. The Ghidra check is clean, but
-the exact field placement wants a closer reading before a patch is proposed.
+`pi32v2_ins_loadstore.sinc:109`:
+
+```
+:ldw edregA, [eregB + imm24] is group=7 & ins0411=0xc5 & imm0003 ; … & imm1617=0
+[ imm24 = (imm0003<<16) | (imm2427 << 8) | (imm1819 << 2); ]
+```
+
+Two of the three terms are wrong. Measured by sweeping each field on its own and
+reading the vendor's displacement:
+
+| field | spec says | measured weight | |
+|---|---|---|---|
+| `imm0003` (hw0 bits 0–3) | `<< 16` | `<< 8`, **signed, 3 bits** | ❌ |
+| `imm2427` (hw1 bits 8–11) | `<< 8` | `<< 4` | ❌ |
+| `imm1819` (hw1 bits 2–3) | `<< 2` | `<< 2` | ✅ |
+
+The `imm0003` term is wrong three ways at once. It is eight bits too high; it is
+unsigned where the hardware is signed (`4` decodes as **−1024**, not `+1024`,
+so hw0 bit 2 is the sign); and it is one bit too wide — hw0 bit 3 is not part of
+the displacement at all but an addressing-mode selector, which is why `58 ec`
+reads `d[r0++=…]` rather than a larger offset.
+
+So `imm24` should be, exactly as the sibling form two constructors down at
+line 120 already has it:
+
+```
+[ imm11s = (imm0002s << 8) | (imm2427 << 4) | (imm1819 << 2); ]
+```
+
+and the operand is an 11-bit signed value (−1024…+1020, step 4), not a 24-bit
+one — the name `imm24` is itself a misnomer.
+
+### Already fixed in PR #1, and the fix is right
+
+[PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) arrives at the
+identical expression independently, and it works: with that branch's spec
+compiled into Ghidra, Ghidra matches the vendor on every case including the
+signed boundary.
+
+| encoding | vendor | main | PR #1, in Ghidra |
+|---|---|---|---|
+| `51 ec 00 00` | `d[r0+256]` | `[r0 + 0x10000]` ❌ | `[r0 + 0x100]` ✅ |
+| `51 ec 04 00` | `d[r0+260]` | `[r0 + 0x10004]` ❌ | `[r0 + 0x104]` ✅ |
+| `51 ec 00 01` | `d[r0+272]` | `[r0 + 0x10100]` ❌ | `[r0 + 0x110]` ✅ |
+| `54 ec 00 00` | `d[r0+-1024]` | *no decode* ❌ | `[r0 + -0x400]` ✅ |
+| `51 ec 02 00` | `d[++r0=256]` | *no decode* ❌ | `[++r0=0x100]` ✅ |
+
+### What is still missing, in main *and* in PR #1
+
+Sweeping `ins0303` against `imm1617` shows the `0xc5` block is eight
+constructors, not one:
+
+| `ins0303` | `imm1617` | vendor | in PR #1 |
+|---|---|---|---|
+| 0 | 0 | `edregA = d[eregB + imm11s]` | ✅ |
+| 0 | 1 | `d[eregB + imm11s] = edregA` | ✅ |
+| 0 | 2 | `edregA = d[++eregB = imm11s]` | ✅ |
+| 0 | 3 | `d[++eregB = imm11s] = edregA` | ✅ |
+| 1 | 0 | `edregA = d[eregB++ = imm11s]` | ❌ |
+| 1 | 1 | `d[eregB++ = imm11s] = edregA` | ❌ |
+| 1 | 2 | `edregA = d[eregB + eregC]` | ❌ |
+| 1 | 3 | `d[eregB + eregC] = edregA` | ❌ |
+
+In the last two, `imm2427` is reused as `eregC` rather than as displacement bits.
+Remaining operand placement, measured: `eregB` at hw1 bits 4–7, `edregA` at
+hw1 bits 13–15 (pair `r(2n+1)_r(2n)`), hw1 bit 12 reserved — `51 ec 00 10` is
+rejected by the vendor.
+
+Confirmed against the measurement: `main` has no form for any of
+`0xec50`–`0xec5f`; PR #1 closes `0xec50`–`0xec57` and leaves `0xec58`–`0xec5f`.
 
 ---
 
