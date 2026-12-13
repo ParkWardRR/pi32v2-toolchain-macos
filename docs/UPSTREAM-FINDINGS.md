@@ -13,6 +13,7 @@ reproducers. **Filed** — see the status table below.
 | 3 — double-word displacement | fields identified; fixed in PR #1 already, so the remaining ten unspecified renderings went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
 | 4 — coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not an issue — PR #1 closes 94% of it |
 | 5 — unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
+| 6 — PR #1's two `iff` constructors are unreachable | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7671536475) |
 
 Each was found by comparing the specification's decode against the vendor's own
 assembler, `llvm-mc` from `pi32v2-23.1.7-3`, which is the closest thing to
@@ -64,7 +65,7 @@ How each finding stands against the PR:
 | 1, 1b — `packedimm12` | **untouched.** The PR does not modify any `packedimm12:` or `notpackedimm12:` production. |
 | 2 — `0xff__` width | **partly fixed, partly worsened.** 4 of the 16 are fixed (`0xff0a`, `0xff0c`, `0xff2c`, `0xff2d` — `0c ff 00 00 00 00` now reads `jg r0,#0x0,…` at 6 bytes, confirmed in Ghidra). 12 remain, and 16 new ones appear at `0xff40`–`0xff4f`, the same shape with `xor [r#+#], #` over `if (r# ?? r#) goto`. Net 16 → 28. |
 | 3 — double-word displacement | not examined against the PR. |
-| 4 — 6,249 missing opcodes | **94% closed.** 6,249 → 357 opcodes. |
+| 4 — 6,249 missing opcodes | **94% closed.** 6,249 → 357 opcodes. Of the blocks my own derived layer had to work hardest for, the PR already specifies the register lists (`lmia`, `smia`, `smdb`, `push.c`, `pop`) and the vector compares (`simd_all16v_ddd` and siblings), both confirmed against the vendor in Ghidra. |
 | 5 — unreachable parallel form | **half fixed.** The PR removes the duplicate `delayslot(1)`, which is the second half of the finding. The form is still at `group=6`, so it is still unreachable. |
 
 The third row of the first table deserves a caveat: "spec decodes, vendor
@@ -390,6 +391,50 @@ Reviving the form on its own would be wrong, though: the `group=6` production
 also calls `delayslot(1)` (line 14), so together with `parainst`'s own call at
 line 434 the delay slot would be counted twice. Either delete the file, or drop
 its `delayslot(1)` and give `group=6` a producer.
+
+---
+
+## 6. PR #1's two `iff` constructors cannot match any accepted encoding
+
+Found while checking whether PR #1 already specified the blocks my own derived
+layer could not cover. It mostly does — the register lists and vector compares
+are correct there, confirmed in Ghidra — but the `iff` pair is not reachable.
+
+`pi32v2_ins_extra.sinc:270` and `:286` both require `imm2223=3`. The hardware
+rejects every encoding with halfword 1 bits 6..7 set, in both blocks:
+
+| encoding | vendor |
+|---|---|
+| `15 e8 c2 0a` | *invalid instruction encoding* |
+| `1f e8 fe 0f` | *invalid instruction encoding* |
+| `15 ea c2 0a` | *invalid instruction encoding* |
+| `1f ea fe 0f` | *invalid instruction encoding* |
+
+`iff` is `imm2223=2`: `10 e8 82 00` is `iff (r0 == r0) {` and `10 ea 82 00` is
+`iff (r0 != r0) {`.
+
+Two further errors sit behind that one. `ins0003=0` pins what is actually the
+first register operand — `11 e8 82 00` is `iff (r1 == r0) {` and `1f e8 82 00`
+is `iff (r15 == r0) {` — so 15 of each block's 16 opcodes would still have no
+form. And the operands are single registers, not pairs: `eregC` at bits 8..11
+is right, but `eregA` at bits 12..15 feeds nothing, since `10 e8 82 f0` and
+`10 e8 82 00` render identically.
+
+One asymmetry worth knowing, and the reason this is the single block the
+derived layer leaves alone. In the `!=` block only, `imm2223=2` with halfword 1
+bits 1..5 all zero is a different instruction:
+
+```
+10 ea 80 00    if ((r0 & r0) != 0) {
+10 ea 82 00    iff (r0 != r0) {
+10 ea be 00    iff (r0 != r0) {
+```
+
+The `==` block has no such split: `10 e8 80 00` is `iff (r0 == r0) {`. So the
+`!=` constructor needs those five bits constrained non-zero. A mask-and-value
+form cannot express "anything but zero", which is why `derive` rejects the
+block rather than guessing — see
+[SPEC-COVERAGE.md](SPEC-COVERAGE.md#the-one-cube-that-cannot-be-split).
 
 ---
 
