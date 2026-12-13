@@ -255,7 +255,9 @@ gaps, here is exactly what stands on what:
 - ARM's four `ThumbExpandImm` splat patterns, from LLVM source, citing ARM ARM
   A6.3.2 — [`ARMAddressingModes.h`](https://llvm.org/docs/doxygen/ARMAddressingModes_8h_source.html)
 - RV32I is fixed 32-bit with 32 integer registers, and the C extension adds
-  16-bit instructions — [RISC-V unprivileged ISA manual](https://github.com/riscv/riscv-isa-manual/blob/main/src/unpriv/rv32.adoc)
+  16-bit instructions — [RISC-V unprivileged ISA manual](https://github.com/riscv/riscv-isa-manual/blob/riscv-isa-release-dcc31ea-2026-12-11/src/unpriv/rv32.adoc),
+  pinned to release `dcc31ea` rather than `main`, which moves. "All are a fixed
+  32 bits in length"; "The base ISA has IALIGN=32".
 - Blackfin's `||` parallel-issue token, its `LC0`/`LC1` zero-overhead loop
   counters, its assignment-style syntax, and its R0–R7 / P0–P5 register file —
   [GNU assembler manual, Blackfin syntax](https://sourceware.org/binutils/docs/as/Blackfin-Syntax.html)
