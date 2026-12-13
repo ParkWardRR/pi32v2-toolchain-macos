@@ -13,6 +13,9 @@
 //	pi32v2ctl fuzz      differential fuzz the same two decoders
 //	pi32v2ctl sweep     exhaustive encoding-space sweep, GPU vs CPU
 //	pi32v2ctl bench     compare pi32d against the Ghidra path, if present
+//	pi32v2ctl disasm    read a firmware window at its true load address
+//	pi32v2ctl members   what a firmware image contains, and what is compressed
+//	pi32v2ctl cat       one member's bytes, decoded if they are compressed
 package main
 
 import (
@@ -49,6 +52,18 @@ usage:
                                          only those that reproduce llvm-mc
   pi32v2ctl bench  [-src f.c]            pi32d vs the Ghidra headless path
 
+reading real firmware:
+  pi32v2ctl disasm <image> -at 0xA       disassemble a window at its TRUE load
+                   [-len N | -to 0xB]    address, so call targets are real
+                   [-load-base 0xC]      addresses and -at accepts a pointer
+                   [-pi32d]              read out of a table in the image
+  pi32v2ctl members <image>              list members, and say which carry the
+                                         compression flag
+  pi32v2ctl cat    <image> [member]      a member's bytes, DECODED if they are
+                   [-raw] [-o out]       compressed -- because a string search
+                   [-decompress]         over a compressed member answers with
+                                         silence that reads as absence
+
 environment:
   PREFIX         where the compiler lives (default ~/.pi32v2)
   LLVM_REL       pinned upstream release (default ` + toolchain.DefaultRelease + `)
@@ -82,6 +97,12 @@ func main() {
 		err = cmdGaps(args)
 	case "bench":
 		err = cmdBench(args)
+	case "disasm":
+		err = cmdDisasm(args)
+	case "members":
+		err = cmdMembers(args)
+	case "cat":
+		err = cmdCat(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -181,6 +202,33 @@ func cmdDoctor(args []string) error {
 		return fmt.Errorf("something required is missing; see above")
 	}
 	return nil
+}
+
+// parseMixed parses `args` allowing flags on either side of the positional
+// arguments, and returns the positionals.
+//
+// Go's flag package stops at the first non-flag argument, so `disasm img.bin
+// -at 0x100` would otherwise treat `-at` as a second positional and fail with
+// a usage error that does not explain itself. A command that takes a filename
+// should take it where a reader would naturally put it, so re-parsing what is
+// left after each positional is cheaper than teaching everyone an argument
+// order.
+//
+// A `--` terminator is not honoured after a positional; no filename in this
+// domain begins with a dash.
+func parseMixed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
 }
 
 func orNone(s string) string {

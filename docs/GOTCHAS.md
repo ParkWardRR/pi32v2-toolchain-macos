@@ -69,6 +69,27 @@ Now branch targets print as real firmware addresses and `--start-address`
 accepts the address you read from a pointer table. Carve the window with
 `file_offset = vaddr - load_base` for the image you are reading.
 
+**`pi32v2ctl disasm` is that recipe, subtraction included** — getting
+`vaddr - load_base` wrong by hand is the other easy way to produce a confident,
+wrong listing:
+
+```sh
+pi32v2ctl disasm flash.bin -at 0x0200d9d8 -len 0x68 -load-base 0x02000000
+```
+
+It prints the carve it performed above the listing, so a wrong `-load-base`
+shows up as a window at an address you did not ask about, rather than as
+plausible instructions. `-pi32d` decodes with this repository's own
+disassembler instead: no installed compiler needed, and branch targets print as
+absolute addresses rather than as `<.text+offset>`.
+
+Addresses have to be written `0x…`. A bare `0200d9d8` is refused rather than
+read as decimal — reading it as decimal would disassemble a window 200 MB from
+the one you meant, and nothing in the output would say so. An odd `-at` is
+warned about for the same reason: pi32v2 instructions are 2, 4 or 6 bytes, so
+an odd address is not an instruction boundary and the listing from one is
+fiction.
+
 ### A firmware component can be compressed, and a string search just says nothing
 
 Not a toolchain bug, but it has cost more than any bug here. JieLi images mark
@@ -85,6 +106,60 @@ updater.
 Before treating an absence as a finding: enumerate the members, check which
 carry the compression flag, and search the **decoded** form of each. "Not
 found" is only evidence about the artifact you actually searched.
+
+**`pi32v2ctl members` and `pi32v2ctl cat` make that the path of least
+resistance:**
+
+```sh
+pi32v2ctl members flash.bin                     # what is here, and what is compressed
+pi32v2ctl cat flash.bin uboot.boot | strings    # the real content, decoded
+```
+
+`members` ends by naming every compressed member and printing the `cat` command
+for one of them, so the decode step is in front of you rather than in your
+memory. `cat` decodes **by default** — an opt-in `-decompress` flag would leave
+the silent-wrong-answer path as the one you get by typing the obvious thing —
+and `-raw` asks for the stored bytes when that is what you want.
+
+Two things that cost time here and are now handled:
+
+- **An absent flag does not mean uncompressed.** The updaters inside `ota.bin`
+  are standalone blobs with no JLFS entry of their own to carry bit 6. `cat`
+  therefore also recognises a compressed payload *structurally* — by walking
+  its block chain and requiring the descriptors to tile the payload exactly —
+  and decodes it anyway.
+- **Compression can make a payload bigger.** `uart_update.bin` stores 17,827
+  bytes and decodes to 17,676, because its blocks are incompressible and each
+  one still pays for a token and a descriptor. Any detection rule based on
+  "the output is smaller" is wrong on real data; this was the first rule
+  tried.
+
+The codec itself is undocumented: JieLi's own unpacker records
+`compressed = True` and extracts the stored bytes unchanged. It is a 32-byte
+descriptor followed by a chain of separately-sized LZ4 blocks, and the blocks
+are **linked** — a match in one reaches back into an earlier block's output, so
+decoding each into a fresh buffer fails at the first cross-block match. A
+decode that does not come out at exactly the size the header states is an
+error, never a short buffer returned as success.
+
+### 32 zero bytes are a valid JLFS entry
+
+CRC-16 of thirty zero bytes is zero, and a zeroed entry stores zero as its
+header CRC. So an all-zero entry **passes every check there is**: the CRC
+agrees, the name parses, the type nibble reads as `boot`. A zeroed or
+never-written region of flash therefore walks as an unbroken run of nameless
+members at offset 0 — invented members, arrived at with nothing failing.
+
+`go/internal/jlfs` rejects the degenerate case explicitly, because it is the
+one input the CRC cannot speak for.
+
+The neighbouring trap: where the member list *starts*. A flash image has a
+32-byte header first, so the list is at `0x20`; an image with the header
+stripped has it at 0. Trying `0x20` first and taking the first base that parses
+is wrong in a way that looks entirely right — for a list that starts at 0,
+base `0x20` lands on the **second** entry, which parses perfectly and yields a
+member list silently missing its head. Every candidate is tried and scored
+instead, with a valid flash header in front of the list deciding it.
 
 ### `gen` is a reserved keyword in Rust 2024
 
