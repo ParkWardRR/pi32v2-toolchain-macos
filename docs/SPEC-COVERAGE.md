@@ -72,6 +72,23 @@ Over all 65,536 halfword-0 values against six halfword-1 fillers
 | spec gap | 35,703 | 9.08% | 6,249 |
 | spec over-match | 11,003 | 2.80% | 2,000 |
 
+That is the specification measured on its own, which is what this document is
+about and what `pi32v2ctl gaps` reports by default. `pi32d` as shipped also
+carries 1601 derived forms for the gap, and `gaps -pure=false` measures that
+instead:
+
+| outcome | probes | share | opcodes |
+| --- | ---: | ---: | ---: |
+| agree | 381,859 | 97.11% | — |
+| width disagree | 96 | 0.02% | 16 |
+| gap | 258 | 0.07% | 127 |
+| over-match | 11,003 | 2.80% | 2,000 |
+
+The width disagreements and over-matches are untouched by that, and
+necessarily so: in both the specification *has* a form and decodes, just
+wrongly, so a derived form is never reached. Only the gap is a gap. See
+[the derived extension layer](../README.md#the-derived-extension-layer).
+
 Grouped by instruction form rather than by encoding — because `r0 = r1 + r0`
 and `r5 = r2 + r7` are one form seen twice, not two findings:
 

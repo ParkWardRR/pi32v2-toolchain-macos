@@ -150,8 +150,9 @@ A difference from `llvm-objdump` is not automatically a bug here. There are thre
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so neither `pi32d` nor Ghidra decodes it, but the vendor's compiler emits it | upstream — 58 distinct opcodes found |
-| **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 1 found, at halfword `0xff0c` |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes. `pi32d` now decodes 6,233 of them from [derived forms](#the-derived-extension-layer); `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
+| **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
 
 The over-match case is the delicate one, because a registry of "differences that are not my fault" is exactly how a real bug gets reclassified as somebody else's problem. So an entry requires that **Ghidra** — a separate implementation of the same specification — produces byte-identical output to `pi32d`, with a reproducer committed under [`tests/corpus/`](tests/corpus/). The registry is never consulted when comparing `pi32d` against Ghidra, and tests cover every case it must refuse.
 
@@ -178,6 +179,14 @@ decoder disagreements       0
 spec coverage gaps          1319 encodings, 58 distinct opcodes  (upstream)
 spec over-matches           54 encodings, 1 distinct, verified   (upstream)
 ```
+
+Those gap figures are what *fuzzing reached*, not what exists: the exhaustive
+measurement puts the real number at 6,249 opcodes. Keeping the campaign's own
+numbers here rather than back-filling them is the point — it is the clearest
+available statement of how far a 3000-program fuzz campaign sees into a
+2³²-encoding space. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). A
+`pi32d` built with the derived extension layer no longer reports most of them
+as gaps at all.
 
 Across three independent seeds: **302,848 instructions compared, zero decoder
 disagreements.** Every residual difference is attributed upstream with
@@ -227,8 +236,64 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 |---|---|
 | **1 unreachable form** | `sub regAl, regBl, regCxl is group=6` (`pi32v2_ins_para_arithops.sinc:11`) — the spec's only parallel arithmetic form. Nothing can select it: `parainst` assigns `group=0` for prefix 6 and never 6. The whole file is that one form. |
 | **1 over-match** | halfword `0xff0c` matches `or [eregA+offset], #packedimm12` as 4 bytes, where the vendor reads a 6-byte signed compare-and-branch. Reaches every immediate that form accepts. Verified against Ghidra on 9 encodings. |
-| **1742 missing instruction forms** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and 1739 others. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes 6,233 of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **`packedimm12` decodes two selectors wrong** | the specification's twelve-bit expanded immediate is ARM's `ThumbExpandImm`, and it mislabels one case. Selector 1 carries the value that belongs to selector 2, and selector 2 has no production at all — so an encoding with selector 1 disassembles to the wrong constant, and one with selector 2 does not disassemble. Measured at halfword 0 `0xef80` with the byte `0xAB`, the hardware gives `0xAB`, `0xAB00AB`, `0xAB00AB00`, `0xABABABAB`; the specification gives `0xAB`, `0xAB00AB00`, nothing, `0xABABABAB`. `notpackedimm12` repeats both mistakes, and separately complements twice — once in the disassembly action and again in the p-code — for five of its six productions, so its listing and its semantics disagree. |
 | **16 opcodes read at the wrong length** | the serious kind. In the `0xff__` conditional-branch block the specification reads a 6-byte branch as a 4-byte `or [reg+off], #imm`, which shifts every byte after it rather than mangling one line. `gaps -deep` shows all 16 disagree with the vendor for **every one** of the 65536 halfword-1 values — 1,048,576 encodings, zero agreement. Real Ghidra reproduces the same wrong reading, which is what makes it upstream. |
+
+## The derived extension layer
+
+The specification cannot decode 6,249 of the opcodes the vendor's own
+assembler accepts. `pi32v2ctl derive` reconstructs forms for them by
+interrogating that assembler, and `pi32d` decodes with them by default.
+
+It works by probing: flip one encoding bit, see which rendered operand moved
+and by how much, and that is the bit's weight in that operand's field. Fields
+are recorded as a map from bit to weight rather than a `lo..hi` range, because
+nothing guarantees the hardware lays an operand out contiguously and pi32v2
+demonstrably does not — the rotate count in `r_r <>= n` is six bits split
+across halfword 1 bits 0..3 and 8..9.
+
+Single-bit probing describes each bit *in isolation*, which is a complete
+description of a form only if the bits are independent. They are not always,
+so **nothing is accepted on the strength of the derivation**: each form must
+reproduce the oracle's exact output on random encodings it was *not* derived
+from, with many bits set at once. A form that fails is absent rather than
+guessed. Three operand models survive that gate, and the two non-linear ones
+had to be found the hard way:
+
+- **expanded immediates** — a byte and four bits saying where to put it, which
+  is where the `packedimm12` defect above came from;
+- **count fields** — a shift or rotate amount holding 1..2^w and spelling 2^w
+  as zero, invisible to single-bit probing because the base has the field at
+  zero and zero is the special value.
+
+Result: 1601 forms covering 6,233 of the 6,249 opcodes. Over the whole opcode
+space against six halfword-1 fillers, agreement with the vendor goes from
+**88.10% to 97.11%** and the coverage gap from 35,703 probes across 6,249
+opcodes to **258 across 127**. The last 16 opcodes are two cases where a
+single mask covers two different instructions — `if (r5 ?? r9)` and
+`if ((r5 & r9) == 0)` — which probing from one base cannot separate.
+
+### Provenance is not a footnote here
+
+These forms are *not* the specification, and a listing made with them is not a
+faithful rendering of it. So they live in a separate table, they are consulted
+only after every specification form has been rejected, and
+`extensions_never_change_a_specification_decode` checks that over all 65536
+halfword-0 values against four fillers: wherever the specification has an
+answer, the two decoders must produce an identical `Insn`. A companion test
+requires the extensions to fire somewhere, so the first cannot pass by the
+table being empty.
+
+- `pi32d --pure-sleigh` decodes with the specification alone. Use it whenever
+  the output has to match Ghidra.
+- `pi32d --xcheck` is always pure, flag or no flag.
+- `pi32v2ctl gaps` measures the specification by default; `-pure=false`
+  measures `pi32d` as shipped.
+- Every form in
+  [`crates/pi32v2-isa/extensions/derived.ext`](crates/pi32v2-isa/extensions/derived.ext)
+  carries the encoding it was derived from, what the oracle said about that
+  encoding, and how many random encodings its rendering was checked against.
 
 ## Supported hosts
 
@@ -258,9 +323,16 @@ This installs a **compiler**, which will run with your privileges over every fil
 ```
 crates/sleigh-mini/           SLEIGH-subset parser → IR
 crates/pi32v2-isa/            build.rs codegen; committed IR under isa/
+crates/pi32v2-isa/extensions/ derived.ext — forms the specification lacks,
+                              reconstructed and verified, with the evidence
 crates/pi32v2-dis/            decoder, NEON paths, block framing, sweep
 crates/pi32v2-cli/            pi32d
 go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · sweep · bench
+                              · gaps · derive
+go/internal/derive/           form derivation, and the gate that makes it
+                              trustworthy: verify before believing
+go/internal/oracle/           llvm-mc as a bulk oracle, with the stream
+                              realignment checked rather than assumed
 go/internal/xcheck/           comparison, and the spec-defect registry
 go/internal/toolchain/        pinned fetch + checksum verification
 metal/sweep.metal             the GPU sweep kernel
@@ -282,11 +354,13 @@ NOTICE.md                     upstream attribution and licences
 ## Testing
 
 ```sh
-cargo test --release            # 114 tests
-(cd go && go test ./...)        # 14 tests
+cargo test --release            # 130 tests
+(cd go && go test ./...)        # 101 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl fuzz -n 500         # differential fuzz
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU
+./pi32v2ctl gaps                # the specification against llvm-mc
+./pi32v2ctl derive -n           # re-derive the extension forms, write nothing
 ```
 
 Tests worth knowing about, because they encode things that were wrong at some point:
@@ -296,6 +370,10 @@ Tests worth knowing about, because they encode things that were wrong at some po
 - `decode_picks_a_length_the_classifier_saw` — the sweep's classifier must predict the real decoder's width on every encoding, tiebreaks included.
 - `neon_and_scalar_matchers_agree_over_every_bucket` — all 65,536 halfwords.
 - `TestSpecDefectsAreNotAppliedAgainstGhidra` — the defect registry must never excuse a `pi32d`-versus-Ghidra difference.
+- `extensions_never_change_a_specification_decode` — all 65,536 halfword-0 values against four fillers: wherever the specification has an answer, adding the derived forms must not change it. Its companion requires them to fire *somewhere*, so it cannot pass by the table being empty.
+- `TestAWrongExpandedImmediateIsStillRejected` and `TestAWrongCountFieldIsStillRejected` — synthetic instruction sets that are non-linear in a way no rule here describes, including one that follows the specification's own mistaken `packedimm12` selector. The derivation must reject them, or its verification gate is decorative.
+- `TestTheTwoStatementsOfTheRuleAgree` — the expanded immediate stated twice, once as arithmetic and once as a table of bit positions, checked against each other over all 65,536 halfwords. The Rust twin is pinned to the same measured values, so the two implementations cannot drift apart.
+- `TestUnreachedSlotBoundaryIsAnError` — `llvm-mc` reads its whole input as one byte stream, so a probe harness that assumes one line is one probe misattributes every verdict after the first rejection. The oracle replays the stream and fails loudly instead.
 
 ## Gotchas
 

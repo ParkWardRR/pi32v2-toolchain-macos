@@ -2,6 +2,125 @@
 
 # Changelog
 
+## Unreleased
+
+Closes most of the specification's coverage gap by deriving the missing
+instruction forms from the vendor assembler and verifying every one of them.
+Agreement with the vendor over the whole opcode space goes from **88.10% to
+97.11%**.
+
+### Added
+
+- **`pi32v2ctl derive`** — reconstructs instruction forms for the opcodes the
+  SLEIGH specification has no form for, by probing the vendor assembler one
+  encoding bit at a time: flip a bit, see which rendered operand moved and by
+  how much, and that is the bit's weight in that operand's field. Fields are
+  recorded as a map from bit to weight rather than a `lo..hi` range, because
+  pi32v2 does not always lay an operand out contiguously — the rotate count in
+  `r_r <>= n` is six bits split across halfword 1 bits 0..3 and 8..9.
+
+  1601 forms, covering 6,233 of the 6,249 opcodes the specification cannot
+  fully decode.
+
+- **Nothing is accepted on the strength of the derivation.** Single-bit
+  probing describes each bit in isolation, which is a complete description
+  only if the bits are independent, and nothing promises that for an
+  undocumented ISA. Every form must therefore reproduce the oracle's exact
+  output on random encodings it was *not* derived from, with many bits set at
+  once. A form that fails is absent rather than guessed. Checked at 512
+  samples per form across three seeds — 317,692 probes each — as well as the
+  256 used for the committed table.
+
+- **`pi32d --pure-sleigh`** — decode with the specification alone. The default
+  now includes the derived forms, so this is what to use whenever the output
+  has to match Ghidra. `--xcheck` is pure whatever the flag says, since it
+  exists only for that comparison.
+
+- **`pi32v2ctl gaps -pure`** — defaults to true, measuring the specification;
+  `-pure=false` measures `pi32d` as shipped.
+
+### Measured
+
+Over all 65,536 halfword-0 values against six halfword-1 fillers:
+
+| | specification alone | pi32d as shipped |
+| --- | ---: | ---: |
+| agree | 346,414 (88.10%) | 381,859 (97.11%) |
+| width disagree | 96 / 16 opcodes | 96 / 16 opcodes |
+| gap | 35,703 / 6,249 opcodes | **258 / 127 opcodes** |
+| over-match | 11,003 / 2,000 opcodes | 11,003 / 2,000 opcodes |
+
+The width disagreements and over-matches are untouched, necessarily: in both
+the specification *has* a form and decodes, just wrongly, so a derived form is
+never reached. Only the gap is a gap.
+
+The last 16 uncovered opcodes are two cases where one mask covers two
+different instructions — `if (r5 ?? r9)` and `if ((r5 & r9) == 0)` — which
+probing from a single base cannot separate.
+
+### Found upstream
+
+- **`packedimm12` decodes two of its four selectors wrong.** The
+  specification's twelve-bit expanded immediate is ARM's `ThumbExpandImm`, and
+  it mislabels one case: selector 1 carries the value belonging to selector 2,
+  and selector 2 has no production at all. So an encoding with selector 1
+  disassembles to the wrong constant, and one with selector 2 does not
+  disassemble. Measured at halfword 0 `0xef80` with the byte `0xAB`, the
+  hardware gives `0xAB`, `0xAB00AB`, `0xAB00AB00`, `0xABABABAB`; the
+  specification gives `0xAB`, `0xAB00AB00`, nothing, `0xABABABAB`.
+
+  `notpackedimm12` repeats both mistakes, and separately complements twice —
+  once in the disassembly action and again in the p-code — for five of its six
+  productions, so its listing and its semantics disagree about what the
+  instruction does. The sixth complements once. At most one of those can be
+  intended.
+
+  This was found by the derivation failing: the expanded immediate was the one
+  thing in the ISA that would not fit a linear field model, and reading the
+  specification's own definition of it did not match the hardware either.
+
+### Fixed
+
+- **Hex immediates were spelled with the wrong case**, which had been
+  silently rejecting correct derived forms: a form rendering `0x1ee000`
+  against an oracle saying `0x1EE000` looks like a derivation failure and is
+  the same number. Measured over all 65,536 halfword-0 values against four
+  fillers: 2124 hex literals with a letter digit, every one uppercase, never a
+  `0X` prefix.
+
+- **Derivation coverage was reported as a sum of per-form member counts**,
+  which double-counts two forms split apart on a bit of halfword 1 and
+  over-counts a form narrowed during derivation. One run reported covering
+  101.2% of its own candidates. It is now a union over the candidate set.
+
+- **The coverage ratio divided opcodes by probes.** Candidates are one per
+  (halfword 0, filler) pair; both sides of the ratio now count opcodes.
+
+- **`pi32v2ctl derive` would have read its own output as specification
+  coverage** on a second run, because it asks `pi32d --classify` what the
+  specification can decode and the default `pi32d` now answers for the
+  extensions too. It passes `--pure-sleigh` explicitly.
+
+### Provenance
+
+The derived forms are *not* the specification, and a listing made with them is
+not a faithful rendering of it. They live in a separate table, are consulted
+only after every specification form has been rejected, and
+`extensions_never_change_a_specification_decode` checks that over all 65,536
+halfword-0 values against four fillers: wherever the specification has an
+answer, the two decoders must produce an identical `Insn`. A companion test
+requires the extensions to fire somewhere, so the first cannot pass by the
+table being empty.
+
+Every form in `crates/pi32v2-isa/extensions/derived.ext` carries the encoding
+it was derived from, what the oracle said about that encoding, and how many
+random encodings its rendering was checked against.
+
+Verified unchanged on the pure path: 88.0976% agreement and 35,703 gap probes,
+matching the figures published for v0.2.0 exactly, and `llvm-objdump` and
+`pi32d` still agree on all 36 instruction boundaries of the cross-check
+sample.
+
 ## v0.2.0 — 2026-12-12
 
 Measures how complete the ISA specification actually is, and hardens the
