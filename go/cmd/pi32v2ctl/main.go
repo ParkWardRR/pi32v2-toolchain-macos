@@ -36,6 +36,9 @@ usage:
   pi32v2ctl sweep  [-lo H] [-hi H]       exhaustively classify the encoding
                    [-cpu] [-gpu]         space on the GPU and the CPU, and
                                          require them to agree
+  pi32v2ctl gaps   [-hw0 lo:hi]          probe the opcode space against
+                   [-deep 0xNNNN]        llvm-mc and report every encoding the
+                   [-json out] [-top N]  two decoders classify differently
   pi32v2ctl bench  [-src f.c]            pi32d vs the Ghidra headless path
 
 environment:
@@ -65,6 +68,8 @@ func main() {
 		err = cmdFuzz(args)
 	case "sweep":
 		err = cmdSweep(args)
+	case "gaps":
+		err = cmdGaps(args)
 	case "bench":
 		err = cmdBench(args)
 	case "-h", "--help", "help":

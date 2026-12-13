@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: BlueOak-1.0.0
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ParkWardRR/pi32v2-toolchain-macos/go/internal/oracle"
+	"github.com/ParkWardRR/pi32v2-toolchain-macos/go/internal/toolchain"
+)
+
+// `pi32v2ctl gaps` enumerates where the SLEIGH specification and the vendor's
+// own disassembler disagree about what is an instruction.
+//
+// This is not the cross-check. The cross-check compiles C and compares
+// listings, which measures correctness on code a compiler emits — a few
+// hundred distinct opcodes out of 65536. Differential fuzzing widens that
+// sample but is still a sample: it found 58 uncovered opcodes by stumbling
+// over them, and could not say whether 58 was the total or merely what it
+// happened to reach.
+//
+// This command answers that question directly by submitting the opcode space
+// itself to llvm-mc. Every halfword-0 value is probed, so the resulting gap
+// list is complete with respect to the fillers used, and the fillers are
+// reported alongside it so the claim stays bounded by what was actually
+// tested.
+//
+// Four outcomes per probe:
+//
+//	agree      both decoders accept, and on the same width
+//	gap        llvm-mc decodes it, the specification has no form — the
+//	           specification is under-covering a real instruction
+//	over       the specification decodes it, llvm-mc rejects it — either a
+//	           specification form that is too permissive, or an encoding the
+//	           vendor assembler cannot reach
+//	width      both accept, and disagree about the instruction's length
+//
+// A `width` disagreement is the serious one: it desynchronises the entire
+// subsequent instruction stream, not just one line.
+
+// gapFills are the halfword-1 and halfword-2 values probed against every
+// halfword-0. An opcode whose validity depends on bits in halfword 1 will be
+// accepted for some fillers and rejected for others, so a single filler can
+// report a real instruction as a non-instruction. These six are chosen to
+// cover the obvious bit patterns: all-zero, all-one, both alternating
+// patterns, and a single bit at each end.
+//
+// This is a sample of halfword 1, and the report says so. `-deep` replaces it
+// with the exhaustive 65536 for one opcode, which is what characterising a
+// gap well enough to write a form for it requires.
+var gapFills = []uint16{0x0000, 0xffff, 0x5555, 0xaaaa, 0x0001, 0x8000}
+
+type gapKind int
+
+const (
+	kindAgree gapKind = iota
+	kindGap
+	kindOver
+	kindWidth
+)
+
+func (k gapKind) String() string {
+	switch k {
+	case kindGap:
+		return "gap"
+	case kindOver:
+		return "over"
+	case kindWidth:
+		return "width"
+	default:
+		return "agree"
+	}
+}
+
+// gapFinding is one opcode-and-form pair the two decoders disagree about.
+type gapFinding struct {
+	HW0        uint16 `json:"hw0"`
+	Kind       string `json:"kind"`
+	VendorText string `json:"vendor_text,omitempty"`
+	VendorLen  int    `json:"vendor_len,omitempty"`
+	SpecText   string `json:"spec_text,omitempty"`
+	SpecLen    int    `json:"spec_len,omitempty"`
+	SpecKind   string `json:"spec_verdict,omitempty"`
+	// Fills is how many of the probed halfword-1 fillers produced this
+	// finding, out of how many were probed. A gap seen under every filler is
+	// unconditional; one seen under a single filler depends on halfword 1.
+	Fills  int `json:"fills"`
+	OfFill int `json:"of_fills"`
+	// Example is the full probe encoding, as hex, that produced it.
+	Example string `json:"example"`
+}
+
+type gapReport struct {
+	Spec       string       `json:"spec_commit"`
+	Release    string       `json:"llvm_release"`
+	HW0Lo      uint32       `json:"hw0_lo"`
+	HW0Hi      uint32       `json:"hw0_hi"`
+	Fills      []string     `json:"fills"`
+	Probes     int          `json:"probes"`
+	Agree      int          `json:"agree"`
+	Gaps       int          `json:"gap_probes"`
+	Overs      int          `json:"over_probes"`
+	Widths     int          `json:"width_probes"`
+	GapOps     int          `json:"gap_opcodes"`
+	OverOps    int          `json:"over_opcodes"`
+	WidthOps   int          `json:"width_opcodes"`
+	Findings   []gapFinding `json:"findings"`
+	Elapsed    string       `json:"elapsed"`
+	Exhaustive bool         `json:"halfword1_exhaustive"`
+}
+
+func cmdGaps(args []string) error {
+	fs := flag.NewFlagSet("gaps", flag.ExitOnError)
+	hw0spec := fs.String("hw0", "0:65536", "halfword-0 range to probe, lo:hi (hex with 0x)")
+	deep := fs.String("deep", "", "probe one halfword-0 against all 65536 halfword-1 values")
+	jsonOut := fs.String("json", "", "write the full findings to this file as JSON")
+	top := fs.Int("top", 40, "how many findings to print (0 = all)")
+	widthsOnly := fs.Bool("width-only", false, "report only width disagreements")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg := toolchain.DefaultConfig()
+	bin, err := cfg.BinDir()
+	if err != nil {
+		return err
+	}
+	mc := filepath.Join(bin, "llvm-mc")
+	if _, err := os.Stat(mc); err != nil {
+		return fmt.Errorf("llvm-mc not found at %s: run `pi32v2ctl setup`", mc)
+	}
+	pi32d, err := findPi32d()
+	if err != nil {
+		return err
+	}
+
+	lo, hi, fills, exhaustive, err := gapPlan(*hw0spec, *deep)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("==> specification coverage: SLEIGH vs llvm-mc, over the opcode space\n")
+	if exhaustive {
+		fmt.Printf("    halfword 0 0x%04x (one opcode)\n", lo)
+		fmt.Printf("    halfword 1 all 65536 values\n")
+	} else {
+		fmt.Printf("    halfword 0 0x%04x..0x%04x (%d values)\n", lo, hi-1, hi-lo)
+		fmt.Printf("    halfword 1 %s (sample)\n", fillList(fills))
+	}
+	fmt.Printf("    probes     %d\n", (hi-lo)*uint32(len(fills)))
+	fmt.Printf("    spec       %s\n", shortSHA(toolchain.SpecCommit))
+	fmt.Printf("    oracle     %s\n\n", mc)
+
+	start := time.Now()
+	probes, keys := buildGapProbes(lo, hi, fills)
+
+	vendor, err := oracle.NewRunner(mc).Run(probes)
+	if err != nil {
+		return fmt.Errorf("llvm-mc oracle: %w", err)
+	}
+	spec, err := runClassify(pi32d, probes)
+	if err != nil {
+		return fmt.Errorf("pi32d --classify: %w", err)
+	}
+	if len(vendor) != len(probes) || len(spec) != len(probes) {
+		return fmt.Errorf("verdict count mismatch: %d probes, %d from llvm-mc, %d from pi32d",
+			len(probes), len(vendor), len(spec))
+	}
+
+	rep := compareGapVerdicts(probes, keys, vendor, spec, fills, exhaustive)
+	rep.Spec = toolchain.SpecCommit
+	rep.Release = cfg.Release
+	rep.HW0Lo, rep.HW0Hi = lo, hi
+	rep.Elapsed = time.Since(start).Round(time.Millisecond).String()
+
+	printGapReport(rep, *top, *widthsOnly)
+
+	if *jsonOut != "" {
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*jsonOut, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("\n    findings written to %s\n", *jsonOut)
+	}
+
+	// A width disagreement desynchronises the stream, so it fails the command.
+	// Coverage gaps do not: they are a property of the upstream specification
+	// that this command exists to measure, and failing on them would make the
+	// measurement unrunnable.
+	if rep.WidthOps > 0 {
+		return fmt.Errorf("%d opcodes disagree about instruction width", rep.WidthOps)
+	}
+	return nil
+}
+
+// gapPlan resolves the flags into a halfword-0 range and a halfword-1 filler
+// set.
+func gapPlan(hw0spec, deep string) (lo, hi uint32, fills []uint16, exhaustive bool, err error) {
+	if deep != "" {
+		v, perr := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(deep, "0x"), "0X"), 16, 16)
+		if perr != nil {
+			// Accept decimal too, so -deep 60944 works as well as -deep 0xee10.
+			v, perr = strconv.ParseUint(deep, 0, 16)
+			if perr != nil {
+				return 0, 0, nil, false, fmt.Errorf("bad -deep halfword %q", deep)
+			}
+		}
+		fills = make([]uint16, 65536)
+		for i := range fills {
+			fills[i] = uint16(i)
+		}
+		return uint32(v), uint32(v) + 1, fills, true, nil
+	}
+	parts := strings.SplitN(hw0spec, ":", 2)
+	if len(parts) != 2 {
+		return 0, 0, nil, false, fmt.Errorf("bad -hw0 range %q, want lo:hi", hw0spec)
+	}
+	l, err := strconv.ParseUint(parts[0], 0, 32)
+	if err != nil {
+		return 0, 0, nil, false, fmt.Errorf("bad -hw0 low bound %q", parts[0])
+	}
+	h, err := strconv.ParseUint(parts[1], 0, 32)
+	if err != nil {
+		return 0, 0, nil, false, fmt.Errorf("bad -hw0 high bound %q", parts[1])
+	}
+	if h > 65536 {
+		h = 65536
+	}
+	if l >= h {
+		return 0, 0, nil, false, fmt.Errorf("empty -hw0 range %q", hw0spec)
+	}
+	return uint32(l), uint32(h), gapFills, false, nil
+}
+
+// gapKey identifies which probe a verdict came from.
+type gapKey struct {
+	hw0  uint16
+	fill uint16
+}
+
+// buildGapProbes lays out one six-byte probe per (halfword 0, filler) pair.
+// Halfword 1 and halfword 2 both get the filler: a six-byte form needs
+// halfword 2 to be non-trivial before it can match, and the sweep established
+// that nothing in the specification constrains halfword 2, so reusing the
+// filler costs nothing and exercises the vendor's wide forms.
+func buildGapProbes(lo, hi uint32, fills []uint16) ([][]byte, []gapKey) {
+	n := int(hi-lo) * len(fills)
+	probes := make([][]byte, 0, n)
+	keys := make([]gapKey, 0, n)
+	// One backing array: 393216 individually allocated six-byte slices is a
+	// lot of pointer chasing for no reason.
+	backing := make([]byte, n*6)
+	i := 0
+	for hw0 := lo; hw0 < hi; hw0++ {
+		for _, f := range fills {
+			p := backing[i*6 : i*6+6 : i*6+6]
+			p[0] = byte(hw0)
+			p[1] = byte(hw0 >> 8)
+			p[2] = byte(f)
+			p[3] = byte(f >> 8)
+			p[4] = byte(f)
+			p[5] = byte(f >> 8)
+			probes = append(probes, p)
+			keys = append(keys, gapKey{hw0: uint16(hw0), fill: f})
+			i++
+		}
+	}
+	return probes, keys
+}
+
+// specVerdict is one line of `pi32d --classify` output.
+type specVerdict struct {
+	kind string // hole, forced, tiebreak, ambiguous, truncated, malformed
+	len  int
+	text string
+}
+
+func (s specVerdict) valid() bool {
+	switch s.kind {
+	case "forced", "tiebreak", "ambiguous":
+		return true
+	}
+	return false
+}
+
+// runClassify feeds the probes to `pi32d --classify` and returns one verdict
+// per probe. The line numbers pi32d echoes are checked against the submission
+// order rather than trusted, so a dropped or reordered line is an error
+// instead of a silent misattribution — the same discipline the oracle parser
+// applies to llvm-mc.
+func runClassify(pi32d string, probes [][]byte) ([]specVerdict, error) {
+	var in bytes.Buffer
+	in.Grow(len(probes) * 30)
+	for _, p := range probes {
+		for i, b := range p {
+			if i > 0 {
+				in.WriteByte(' ')
+			}
+			fmt.Fprintf(&in, "0x%02x", b)
+		}
+		in.WriteByte('\n')
+	}
+
+	cmd := exec.Command(pi32d, "--classify")
+	cmd.Stdin = &in
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+
+	return parseClassify(out.String(), len(probes))
+}
+
+// parseClassify turns `pi32d --classify` output into one verdict per probe.
+//
+// Verdicts are attributed by position, so the line number pi32d echoes is
+// checked against the submission order rather than trusted: a dropped or
+// reordered line would shift every later verdict, which is the same failure
+// the oracle's replay guards against on the other side of the comparison.
+func parseClassify(out string, nprobes int) ([]specVerdict, error) {
+	res := make([]specVerdict, 0, nprobes)
+	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(make([]byte, 0, 1<<16), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			continue
+		}
+		f := strings.SplitN(line, "|", 5)
+		if len(f) != 5 || f[0] != "PI32C" {
+			return nil, fmt.Errorf("unrecognised pi32d --classify output: %q", line)
+		}
+		n, err := strconv.Atoi(f[1])
+		if err != nil {
+			return nil, fmt.Errorf("unparsable line number in %q", line)
+		}
+		if n != len(res)+1 {
+			return nil, fmt.Errorf("pi32d --classify reported line %d where %d was expected; "+
+				"output cannot be attributed to probes", n, len(res)+1)
+		}
+		nbytes := 0
+		if f[2] != "" {
+			nbytes = len(strings.Fields(f[2]))
+		}
+		res = append(res, specVerdict{kind: f[3], len: nbytes, text: f[4]})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if len(res) != nprobes {
+		return nil, fmt.Errorf("submitted %d probes, pi32d classified %d", nprobes, len(res))
+	}
+	return res, nil
+}
+
+// compareGapVerdicts folds the per-probe comparison into per-opcode findings.
+//
+// Grouping is by (halfword 0, outcome, form shape) rather than by probe:
+// `r0 = r1 + r0` and `r5 = r2 + r7` are the same missing form seen through
+// two operand encodings, and listing both as separate findings is how the
+// fuzzer's "58 gaps" overstated the diversity of what it had found.
+func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
+	spec []specVerdict, fills []uint16, exhaustive bool) gapReport {
+
+	type agg struct {
+		f     gapFinding
+		count int
+	}
+	byForm := map[string]*agg{}
+	gapOps := map[uint16]bool{}
+	overOps := map[uint16]bool{}
+	widthOps := map[uint16]bool{}
+
+	rep := gapReport{Probes: len(probes), Exhaustive: exhaustive}
+	for _, f := range fills {
+		rep.Fills = append(rep.Fills, fmt.Sprintf("0x%04x", f))
+	}
+	if exhaustive {
+		rep.Fills = []string{"all 65536"}
+	}
+
+	for i := range probes {
+		v, s := vendor[i], spec[i]
+		var kind gapKind
+		switch {
+		case v.Valid && s.valid() && v.Len == s.len:
+			kind = kindAgree
+		case v.Valid && s.valid():
+			kind = kindWidth
+		case v.Valid:
+			kind = kindGap
+		case s.valid():
+			kind = kindOver
+		default:
+			kind = kindAgree // both reject: agreement, and the common case
+		}
+
+		switch kind {
+		case kindAgree:
+			rep.Agree++
+			continue
+		case kindGap:
+			rep.Gaps++
+			gapOps[keys[i].hw0] = true
+		case kindOver:
+			rep.Overs++
+			overOps[keys[i].hw0] = true
+		case kindWidth:
+			rep.Widths++
+			widthOps[keys[i].hw0] = true
+		}
+
+		shape := v.Shape()
+		if kind == kindOver {
+			shape = oracle.Decode{Text: s.text}.Shape()
+		}
+		k := fmt.Sprintf("%04x|%s|%s", keys[i].hw0, kind, shape)
+		a := byForm[k]
+		if a == nil {
+			a = &agg{f: gapFinding{
+				HW0:        keys[i].hw0,
+				Kind:       kind.String(),
+				VendorText: v.Text,
+				VendorLen:  v.Len,
+				SpecText:   s.text,
+				SpecLen:    s.len,
+				SpecKind:   s.kind,
+				OfFill:     len(fills),
+				Example:    hexOf(probes[i]),
+			}}
+			byForm[k] = a
+		}
+		a.count++
+	}
+
+	rep.GapOps, rep.OverOps, rep.WidthOps = len(gapOps), len(overOps), len(widthOps)
+	for _, a := range byForm {
+		a.f.Fills = a.count
+		rep.Findings = append(rep.Findings, a.f)
+	}
+	// Width disagreements first — they are the ones that break a listing —
+	// then by how widely the finding reproduces, then by opcode so the order
+	// is stable between runs.
+	sort.Slice(rep.Findings, func(i, j int) bool {
+		a, b := rep.Findings[i], rep.Findings[j]
+		if rank(a.Kind) != rank(b.Kind) {
+			return rank(a.Kind) < rank(b.Kind)
+		}
+		if a.Fills != b.Fills {
+			return a.Fills > b.Fills
+		}
+		if a.HW0 != b.HW0 {
+			return a.HW0 < b.HW0
+		}
+		return a.VendorText < b.VendorText
+	})
+	return rep
+}
+
+func rank(kind string) int {
+	switch kind {
+	case "width":
+		return 0
+	case "gap":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func hexOf(p []byte) string {
+	var b strings.Builder
+	for i, by := range p {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		fmt.Fprintf(&b, "%02x", by)
+	}
+	return b.String()
+}
+
+func fillList(fills []uint16) string {
+	parts := make([]string, len(fills))
+	for i, f := range fills {
+		parts[i] = fmt.Sprintf("0x%04x", f)
+	}
+	return strings.Join(parts, " ")
+}
+
+func printGapReport(rep gapReport, top int, widthsOnly bool) {
+	fmt.Printf("==> outcomes over %d probes in %s\n\n", rep.Probes, rep.Elapsed)
+	fmt.Printf("    agree            %9d  (%.4f%%)\n", rep.Agree, pct(rep.Agree, rep.Probes))
+	fmt.Printf("    width disagree   %9d  across %d opcodes\n", rep.Widths, rep.WidthOps)
+	fmt.Printf("    spec gap         %9d  across %d opcodes\n", rep.Gaps, rep.GapOps)
+	fmt.Printf("    spec over-match  %9d  across %d opcodes\n", rep.Overs, rep.OverOps)
+	fmt.Println()
+
+	shown := rep.Findings
+	if widthsOnly {
+		shown = nil
+		for _, f := range rep.Findings {
+			if f.Kind == "width" {
+				shown = append(shown, f)
+			}
+		}
+	}
+	if len(shown) == 0 {
+		fmt.Printf("    no disagreements\n")
+		return
+	}
+
+	fmt.Printf("==> %d distinct opcode/form findings", len(shown))
+	if top > 0 && len(shown) > top {
+		fmt.Printf(", showing the first %d", top)
+		shown = shown[:top]
+	}
+	fmt.Printf("\n\n")
+	fmt.Printf("    %-6s %-5s %-5s  %-34s %s\n", "hw0", "kind", "seen", "llvm-mc says", "specification says")
+	fmt.Printf("    %-6s %-5s %-5s  %-34s %s\n",
+		"------", "-----", "-----", strings.Repeat("-", 34), strings.Repeat("-", 30))
+	for _, f := range shown {
+		seen := fmt.Sprintf("%d/%d", f.Fills, f.OfFill)
+		if rep.Exhaustive {
+			seen = strconv.Itoa(f.Fills)
+		}
+		vend := f.VendorText
+		if vend == "" {
+			vend = "(rejected)"
+		} else {
+			vend = fmt.Sprintf("%s  [%dB]", vend, f.VendorLen)
+		}
+		spec := f.SpecText
+		if spec == "" {
+			spec = "(" + f.SpecKind + ")"
+		} else {
+			spec = fmt.Sprintf("%s  [%dB]", spec, f.SpecLen)
+		}
+		fmt.Printf("    %04x   %-5s %-5s  %-34s %s\n", f.HW0, f.Kind, seen, trunc(vend, 34), spec)
+	}
+
+	fmt.Println()
+	if !rep.Exhaustive {
+		fmt.Printf("    `seen` counts how many of the %d halfword-1 fillers reproduced the\n", len(rep.Fills))
+		fmt.Printf("    finding. n/%d means unconditional; 1/%d means it depends on halfword 1.\n",
+			len(rep.Fills), len(rep.Fills))
+		fmt.Printf("    To characterise one opcode exhaustively:  pi32v2ctl gaps -deep 0x<hw0>\n")
+	}
+}
+
+func pct(n, d int) float64 {
+	if d == 0 {
+		return 0
+	}
+	return 100 * float64(n) / float64(d)
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}

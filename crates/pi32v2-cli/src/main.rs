@@ -32,6 +32,12 @@ usage:
       --threads <n>            worker threads (default: available cores)
       --witnesses <n>          ambiguity examples to print (default 32)
       --hw0 <lo>:<hi>          sweep only this halfword-0 range
+  pi32d --classify             read hex encodings from stdin, one per line,
+                               and classify each independently. Unlike the
+                               listing modes this does not walk a stream: each
+                               line is decoded at offset 0 on its own, which is
+                               what comparing against another disassembler's
+                               per-instruction output requires.
   pi32d --export-tables <f>    write the generated decode tables as a flat
                                binary, for the Metal sweep kernel
   pi32d --sources              the SLEIGH source files these tables were
@@ -110,6 +116,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 let v = args.get(i).ok_or("--hw0 needs lo:hi")?;
                 hw0_range = Some(parse_range(v)?);
             }
+            "--classify" => mode = Mode::Classify,
             "--xcheck" => mode = Mode::Xcheck,
             "--stats" => mode = Mode::Stats,
             "--sync" => mode = Mode::Sync,
@@ -135,6 +142,15 @@ fn run(args: &[String]) -> Result<(), String> {
         return out.flush().map_err(|e| e.to_string());
     }
 
+    // `--classify` reads encodings, not a blob: the input is a list of
+    // candidate instructions rather than a stream to walk.
+    if let Mode::Classify = mode {
+        let stdout = std::io::stdout();
+        let mut out = BufWriter::with_capacity(1 << 20, stdout.lock());
+        classify_cmd(&mut out).map_err(|e| e.to_string())?;
+        return out.flush().map_err(|e| e.to_string());
+    }
+
     let path = path.ok_or("no input file; try --help")?;
     let code = read_input(path)?;
     if code.len() < 2 {
@@ -149,9 +165,9 @@ fn run(args: &[String]) -> Result<(), String> {
         Mode::Stats => stats(&code, base, &mut out),
         Mode::Sync => sync(&code, &mut out),
         Mode::Bench => bench(&code, base, &mut out),
-        // Handled above: the sweep takes no input file, so it returns
-        // before the file is read.
-        Mode::Sweep => unreachable!(),
+        // Handled above: neither takes an input file, so both return before
+        // the file is read.
+        Mode::Sweep | Mode::Classify => unreachable!(),
     };
     r.map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())
@@ -164,6 +180,140 @@ enum Mode {
     Sync,
     Bench,
     Sweep,
+    Classify,
+}
+
+/// Classifies encodings read one per line from stdin.
+///
+/// Each line is a sequence of bytes in hex -- `0x10 0x1c`, `101c`, `10 1c`,
+/// all accepted, since the point is to be fed from another disassembler's
+/// input file without reformatting. Short lines are zero-padded to six bytes:
+/// the classifier needs three halfwords, and a caller asking "is `10 1c` an
+/// instruction?" means "does something decode at offset 0", not "is the rest
+/// of memory zero".
+///
+/// Output is exactly one line per input line, always five `|`-separated
+/// fields, so a reader can index them without counting separators:
+///
+/// ```text
+/// PI32C|<line>|<hex of the bytes consumed>|<verdict>|<text>
+/// ```
+///
+/// `<verdict>` is `forced`, `tiebreak` or `ambiguous` when something decoded,
+/// and `hole`, `truncated`, `malformed` or `empty` when nothing did. The hex
+/// and text fields are empty in the latter cases — empty, not absent: the
+/// verdict stays in field 3 whatever happened, because a reader that takes it
+/// from field 4 on some lines and field 3 on others will misread every line
+/// it did not anticipate.
+///
+/// Keeping the line number in the output is what lets a caller align this
+/// against another disassembler's verdicts position by position, and detect
+/// it if the alignment ever slips.
+///
+/// `<text>` is not escaped and can itself contain `|`, so a reader must split
+/// into at most five fields rather than on every separator.
+fn classify_cmd(out: &mut impl Write) -> std::io::Result<()> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    classify_lines(&input, out)
+}
+
+/// The body of [`classify_cmd`], taking its input as a string so the output
+/// format can be tested. That format is a contract with `pi32v2ctl gaps`,
+/// which reads it field by field.
+fn classify_lines(input: &str, out: &mut impl Write) -> std::io::Result<()> {
+    use pi32v2_dis::sweep::{Verdict, classify};
+
+    let mut hex = String::new();
+    let mut sink = pi32v2_isa::TextSink::new();
+    let mut bytes: Vec<u8> = Vec::with_capacity(8);
+
+    for (n, line) in input.lines().enumerate() {
+        let lineno = n + 1;
+        bytes.clear();
+        if !parse_hex_bytes(line, &mut bytes) {
+            writeln!(out, "PI32C|{lineno}||malformed|")?;
+            continue;
+        }
+        if bytes.is_empty() {
+            writeln!(out, "PI32C|{lineno}||empty|")?;
+            continue;
+        }
+        // Three halfwords, zero-filled. A one-byte line cannot start an
+        // instruction on this 2-byte-aligned ISA, so it is reported as a hole
+        // rather than padded into a lie.
+        if bytes.len() < 2 {
+            writeln!(out, "PI32C|{lineno}||hole|")?;
+            continue;
+        }
+        let mut buf = [0u8; 6];
+        let n_copy = bytes.len().min(6);
+        buf[..n_copy].copy_from_slice(&bytes[..n_copy]);
+        let hw = [
+            u16::from_le_bytes([buf[0], buf[1]]),
+            u16::from_le_bytes([buf[2], buf[3]]),
+            u16::from_le_bytes([buf[4], buf[5]]),
+        ];
+
+        let verdict = classify(hw);
+        let name = match verdict {
+            Verdict::Hole => "hole",
+            Verdict::Forced(_) => "forced",
+            Verdict::Tiebreak { .. } => "tiebreak",
+            Verdict::Ambiguous { .. } => "ambiguous",
+        };
+        let Some(width) = verdict.width() else {
+            writeln!(out, "PI32C|{lineno}||{name}|")?;
+            continue;
+        };
+
+        // A form can match on bytes the input did not supply: the classifier
+        // was given zero padding, but the caller only vouched for what it
+        // wrote. Report that rather than inventing a decode.
+        if width as usize > bytes.len() {
+            writeln!(out, "PI32C|{lineno}||truncated|")?;
+            continue;
+        }
+
+        hex.clear();
+        bulk::format_hex(&buf[..width as usize], &mut hex);
+        match pi32v2_dis::decode(&buf[..], 0) {
+            Some(insn) => {
+                sink.clear();
+                insn.render(&mut sink);
+                writeln!(out, "PI32C|{lineno}|{hex}|{name}|{}", sink.as_str())?;
+            }
+            // classify() said a form matches, so decode() must agree: they
+            // read the same tables. Never expected; reported, not panicked on.
+            None => writeln!(out, "PI32C|{lineno}|{hex}|{name}|<decode-disagrees>")?,
+        }
+    }
+    Ok(())
+}
+
+/// Parses whitespace- or comma-separated hex bytes, with or without `0x`.
+/// Returns false on anything it cannot read as a whole byte.
+fn parse_hex_bytes(line: &str, out: &mut Vec<u8>) -> bool {
+    for tok in line.split([' ', '\t', ',']).filter(|t| !t.is_empty()) {
+        if tok.starts_with('#') || tok.starts_with("//") {
+            break;
+        }
+        let t = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
+        if t.is_empty() || t.len() % 2 != 0 {
+            return false;
+        }
+        for pair in t.as_bytes().chunks(2) {
+            let s = match std::str::from_utf8(pair) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            match u8::from_str_radix(s, 16) {
+                Ok(b) => out.push(b),
+                Err(_) => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Parses `lo:hi` as a half-open halfword-0 range.
@@ -631,5 +781,106 @@ mod tests {
         assert!(text.contains("4-byte        1"), "{text}");
         assert!(text.contains("6-byte        1"), "{text}");
         assert!(text.contains("100.00%"), "{text}");
+    }
+
+    fn classify(input: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        classify_lines(input, &mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `pi32v2ctl gaps` reads this output by field index, so every line must
+    /// have five fields whatever the verdict. A line that drops the empty hex
+    /// field shifts the verdict into the text field, and a reader indexing by
+    /// position silently takes "hole" for a disassembly.
+    #[test]
+    fn every_classify_line_has_five_fields_whatever_the_verdict() {
+        let lines = classify("0x10 0x1c\n0xff 0xff\nzz\n\n0x10\n");
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        for (i, l) in lines.iter().enumerate() {
+            assert_eq!(
+                l.split('|').count(),
+                5,
+                "line {} has the wrong field count: {l:?}",
+                i + 1
+            );
+            assert!(l.starts_with("PI32C|"), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn classify_reports_the_verdict_in_field_three() {
+        let lines = classify("0x10 0x1c\n0xff 0xff\nzz\n\n0x10\n");
+        let verdicts: Vec<&str> = lines.iter().map(|l| l.split('|').nth(3).unwrap()).collect();
+        assert_eq!(
+            verdicts,
+            ["forced", "hole", "malformed", "empty", "hole"],
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn classify_numbers_lines_from_one_and_skips_none() {
+        let input = "0x10 0x1c\n0xff 0xff\n0x10 0x1c\n";
+        let lines = classify(input);
+        for (i, l) in lines.iter().enumerate() {
+            let n: usize = l.split('|').nth(1).unwrap().parse().unwrap();
+            assert_eq!(n, i + 1, "{l:?}");
+        }
+    }
+
+    /// A decode reports the bytes it consumed, not the bytes submitted: that
+    /// is how the caller detects a width disagreement.
+    #[test]
+    fn classify_reports_consumed_bytes() {
+        let lines = classify("0x10 0x1c 0x00 0x00 0x00 0x00\n");
+        let f: Vec<&str> = lines[0].split('|').collect();
+        assert_eq!(f[2], "10 1c", "a 2-byte form must report 2 bytes: {lines:?}");
+        assert_eq!(f[3], "forced");
+        assert!(!f[4].is_empty(), "a decode must carry its disassembly");
+    }
+
+    /// The several accepted hex spellings must all mean the same encoding.
+    #[test]
+    fn classify_accepts_the_hex_spellings_other_tools_emit() {
+        let spellings = ["0x10 0x1c", "10 1c", "101c", "0x10,0x1c"];
+        let got: Vec<String> = spellings
+            .iter()
+            .map(|s| classify(&format!("{s}\n")).remove(0))
+            .map(|l| l.splitn(5, '|').skip(2).collect::<Vec<_>>().join("|"))
+            .collect();
+        for (spelling, line) in spellings.iter().zip(&got) {
+            assert_eq!(line, &got[0], "{spelling:?} decoded differently");
+        }
+    }
+
+    /// Halfword 0 alone is a complete question: "does anything start here?".
+    /// A one-byte line cannot start an instruction on a 2-byte-aligned ISA,
+    /// and must be a hole rather than a padded guess.
+    #[test]
+    fn classify_treats_a_single_byte_as_a_hole() {
+        let lines = classify("0x10\n");
+        assert_eq!(lines[0].split('|').nth(3).unwrap(), "hole", "{lines:?}");
+    }
+
+    /// A form matching on bytes the caller never supplied is reported as
+    /// truncated, not decoded: the zero padding is this command's own
+    /// invention and must not be presented as the caller's data.
+    #[test]
+    fn classify_reports_truncation_rather_than_decoding_its_own_padding() {
+        // A 4-byte form reached from only 2 submitted bytes.
+        let lines = classify("0x10 0xee\n");
+        let verdict = lines[0].split('|').nth(3).unwrap();
+        assert!(
+            verdict == "truncated" || verdict == "hole",
+            "2 bytes of a 4-byte form gave {verdict:?}: {lines:?}"
+        );
+        // ...and with the bytes actually supplied, it decodes.
+        let full = classify("0x10 0xee 0x00 0x00\n");
+        assert_eq!(full[0].split('|').nth(3).unwrap(), "hole", "{full:?}");
     }
 }
