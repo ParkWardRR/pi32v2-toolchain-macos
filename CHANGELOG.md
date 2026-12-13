@@ -2,6 +2,81 @@
 
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`pi32v2ctl gaps`** — measures how much of the instruction set the SLEIGH
+  specification actually covers, by submitting the opcode space itself to
+  llvm-mc and comparing verdicts encoding by encoding. Where `verify` asks
+  "is a listing of this firmware correct" and `fuzz` widens that to randomly
+  generated programs, this asks "what does the specification not know about",
+  over all 65,536 halfword-0 values rather than over whatever a compiler
+  happened to emit. 393,216 probes in 4.3 s.
+
+  `-deep` then exhausts halfword 1 for a single opcode, all 65,536 values.
+  `-dump` prints every probe's two verdicts including the agreements, which is
+  what deriving a replacement form needs.
+
+- **`pi32d --classify`** — classifies encodings read one per line from stdin,
+  each independently at offset 0. The listing modes walk a stream and so
+  cannot answer "is *this* encoding an instruction" one encoding at a time,
+  which is what a per-encoding comparison against another disassembler needs.
+
+- **`internal/oracle`** — runs llvm-mc as a bulk disassembly oracle, with the
+  stream accounting that makes its answers attributable. See below.
+
+- **`docs/SPEC-COVERAGE.md`** — the measurement, what it covers, what it does
+  not, and the evidence that the defects it finds are upstream.
+
+### Measured
+
+The specification and the vendor's own disassembler agree on **88.1%** of the
+393,216 encodings probed. Grouped by instruction form, it is missing 1,742
+distinct instructions, over-accepts 206, and disagrees about the *length* of
+4 forms across 16 opcodes.
+
+The length disagreements are the serious ones, because a wrong length shifts
+every byte that follows rather than mangling one line. All 16 are in the
+`0xff__` conditional-branch block, and `-deep` shows each of them never agrees
+with the vendor for **any** halfword-1 value: 1,048,576 encodings read wrongly
+in total. The cause is that the specification's branch table has productions
+for only 8 of the 16 condition codes, and an over-permissive 4-byte
+`or [regA+offset], #imm` form matches wherever it has none.
+
+Real Ghidra, verified to hash-match the same specification commit, agrees with
+pi32d on all 9,395 boundaries they both decode on a blob of one representative
+per form — which is what establishes these as defects in the specification
+rather than in this repository's extractor.
+
+This supersedes the "58 uncovered opcodes" figure from differential fuzzing.
+That was never a measurement; it was however many the fuzzer happened to
+reach.
+
+### Fixed
+
+- `pi32d --classify`'s hole, truncated, malformed and empty lines put the
+  verdict in the text field and left field 3 empty, so a reader indexing by
+  position read `""` as the verdict. Every line now has five fields whatever
+  the verdict, pinned by a test.
+
+### Gotchas found
+
+- `llvm-mc --disassemble` reads its whole input as **one continuous byte
+  stream**. Newlines are whitespace between hex bytes, surviving only as a
+  warning's line number, so two bytes on one line and two on the next decode
+  as one four-byte instruction. "One probe per line" does not isolate probes.
+  Probes now go in fixed 12-byte zero-padded slots — zeros decode as two-byte
+  `nop`s, so the stream realigns — and the parser replays the stream from byte
+  zero to *check* that every slot boundary was landed on, rather than trusting
+  it.
+
+- Sending llvm-mc's stderr to `/dev/null` loses the two-byte skip for each
+  rejected encoding and misattributes every decode after the first rejection.
+  Two hand-rolled attempts at mapping the `0xff__` block produced two
+  different and equally wrong answers this way before the work went through
+  the checked path.
+
 ## v0.1.0 — 2026-12-11
 
 First release. The repository went from three shell/Python/Java scripts to a

@@ -1,0 +1,241 @@
+<!-- SPDX-License-Identifier: BlueOak-1.0.0 -->
+# How much of the pi32v2 instruction set does the specification cover?
+
+The SLEIGH specification this repository generates its decoder from is the
+only public description of the pi32v2 instruction set. This document records
+how complete it is, measured rather than estimated, and says exactly what the
+measurement does and does not cover.
+
+Short answer: of 393,216 encodings probed across the whole opcode space,
+**88.1% get the same verdict from the specification and from the vendor's own
+disassembler, and 11.9% do not.** Grouped by instruction form, the
+specification is missing 1,742 distinct instructions, over-accepts 206, and
+disagrees about the *length* of 4 — which is the one that matters most.
+
+Reproduce it with:
+
+```sh
+pi32v2ctl gaps                       # the whole opcode space
+pi32v2ctl gaps -deep 0xff04          # one opcode, all 65536 halfword-1 values
+pi32v2ctl gaps -hw0 0xff00:0xff40 -fill 0 -dump    # read a family by eye
+```
+
+## Why this is a different question from the cross-check
+
+`pi32v2ctl verify` compiles C and compares the resulting listing against
+llvm-objdump. That measures *correctness* on code a compiler emits, and it is
+the right measure for "can I trust a listing of this firmware". It passes
+36/36.
+
+But a compiler emits a few hundred distinct opcodes, and the specification has
+to cover 65,536. `pi32v2ctl fuzz` widens the sample — 302,848 instructions
+across randomly generated programs, zero decoder disagreements — and in doing
+so stumbled over 58 opcodes the specification had no form for. That number was
+never a measurement. It was however many the fuzzer happened to reach, and it
+could not distinguish "58 gaps exist" from "58 gaps were in the way".
+
+`pi32v2ctl gaps` submits the opcode space itself. Every halfword-0 value is
+probed, so the gap list is complete with respect to the fillers used, and the
+fillers are reported with the result so the claim stays bounded by what was
+tested.
+
+## What is measured
+
+Each probe is one candidate encoding, classified independently at offset 0 by
+both decoders. Four outcomes:
+
+| outcome | meaning |
+| --- | --- |
+| `agree` | both accept and agree on the width, or both reject |
+| `gap` | llvm-mc decodes it, the specification has no form — a real instruction the specification is missing |
+| `over` | the specification decodes it, llvm-mc rejects it — an over-permissive form, or an encoding the vendor assembler cannot reach |
+| `width` | both accept, and disagree about the instruction's length |
+
+Both decoders rejecting an encoding counts as agreement. Most of the opcode
+space is not instructions, and counting mutual rejection as a finding would
+bury the real ones.
+
+**`width` is the serious outcome.** A wrong mnemonic mangles one line. A wrong
+*length* shifts the decoder's idea of where the next instruction starts, so
+every byte after it may be read at the wrong offset. One such opcode can turn
+the rest of a listing into fiction.
+
+## Results
+
+Over all 65,536 halfword-0 values against six halfword-1 fillers
+(`0x0000 0xffff 0x5555 0xaaaa 0x0001 0x8000`) — 393,216 probes, 4.3 seconds:
+
+| outcome | probes | share | opcodes |
+| --- | ---: | ---: | ---: |
+| agree | 346,414 | 88.10% | — |
+| width disagree | 96 | 0.02% | 16 |
+| spec gap | 35,703 | 9.08% | 6,249 |
+| spec over-match | 11,003 | 2.80% | 2,000 |
+
+Grouped by instruction form rather than by encoding — because `r0 = r1 + r0`
+and `r5 = r2 + r7` are one form seen twice, not two findings:
+
+| | distinct forms | opcode findings |
+| --- | ---: | ---: |
+| width disagreements | 4 | 16 |
+| missing instructions | 1,742 | 10,395 |
+| over-permissive forms | 206 | 2,012 |
+
+The missing instructions by width: 4,259 opcode findings are 2-byte forms,
+6,088 are 4-byte, 48 are 6-byte.
+
+### The largest families of missing instructions
+
+| opcodes | width | form |
+| ---: | --- | --- |
+| 512 | 2B | `r# = [r#++=r#]` and the store, halfword and byte variants (6 forms) |
+| 512 | 2B | `r# = [sp+#]` / `[sp+#] = r#` |
+| 96 | 4B | `[r#+#] += #`, `[r#+#] &= #`, `[r#+#] ^= #` — read-modify-write on memory |
+| 64 | 4B | `r11_r10 = r# *|*|*|* #` — multiply-accumulate into a register pair |
+| 32 | 4B | `r1_r0 = r#,r# +|+ r#,r# (usat)` / `(ssat)` — saturating dual add |
+
+Post-increment-indexed and stack-relative loads and stores are not exotic;
+they are among the most common instructions a compiler emits. The
+specification does have sp-relative forms — `lw regA, [sp+imm5]` and
+friends — so these are forms whose constraints are narrower than the hardware's,
+not whole instruction classes nobody noticed.
+
+### The largest families of over-permissive forms
+
+| opcodes | width | form |
+| ---: | --- | --- |
+| 256 | 2B | `rep #, r#` |
+| 64 each | 2B | `lw/sw/lh.z/sh/lb.z/sb r#, [r# ++= #]` and the `--=` variants |
+
+## The width disagreements, in full
+
+All 16 are in the conditional-branch block at `0xff__`. Reading that block
+through the checked path:
+
+```
+0xff00..0xff0f   six-byte conditional branch, 16 condition codes
+0xff10..0xff1f   rejected by llvm-mc; the specification reads all 16 as `or`
+0xff20..0xff2f   six-byte conditional branch again
+0xff30..0xff3f   rejected; the specification reads all 16 as `or`
+```
+
+So the condition code is halfword 0 bits 0..3, and bit 4 must be clear. The
+specification's branch table has productions for condition codes
+`0 1 2 3 8 9 b d` and none for `4 5 6 7 a c e f`. Where it has none, a
+four-byte `or [regA+offset], #imm` form from group 7 matches instead — it does
+not constrain halfword 0 tightly enough to stay out of the branch block.
+
+Eight missing condition codes across the two bit-5 variants is exactly the 16
+opcodes the sweep found, which is a useful way for two independent
+measurements to meet.
+
+`-deep` characterises one opcode exhaustively, over all 65,536 halfword-1
+values. All 16 come back identical, and total:
+
+| | probes |
+| --- | ---: |
+| agree | **0** |
+| width disagree | 61,440 |
+| spec gap | 4,096 |
+
+Zero agreement, for any halfword-1 value, on any of the 16 — 1,048,576
+encodings the specification does not read correctly. llvm-mc reads them as a
+six-byte conditional branch; the specification reads 93.75% of them as a
+four-byte `or` and rejects the remaining 6.25%.
+
+The operand fields, derived by flipping one bit at a time and confirmed
+against two unrelated encodings:
+
+```
+rA     halfword 1 bits 12..15
+imm    halfword 1 bits 0..11, sign extended
+disp   halfword 2, sign extended, scaled by 2, relative to the
+       instruction's own address
+```
+
+Bit 5 of halfword 0 is **not** a don't-care: `0xff0c` and `0xff2c` read the
+same halfword 1 as `-1249` and `162816`. The immediate encoding for the bit-5
+variant is not derived here and is deliberately not guessed at.
+
+## These are defects in the specification, not in this repository
+
+The obvious objection is that the extractor in `crates/sleigh-mini` reads a
+subset of SLEIGH, so a "gap" might just be a construct it declined to parse.
+That objection is answered by running real Ghidra, whose module is verified to
+hash-match the same specification commit pi32d's tables were generated from:
+
+```sh
+pi32v2ctl setup -ghidra-module
+pi32v2ctl verify -bin <probe blob> -with-ghidra
+```
+
+On a blob containing one representative encoding per distinct form, **Ghidra
+and pi32d agree on all 9,395 boundaries they both decode, byte span for byte
+span** — including reading `0xff04` as the same four-byte
+`or [r0+0x10],#0x0`. Where pi32d emits a span Ghidra does not, pi32d is
+printing `<unknown>` for a halfword neither could decode.
+
+So the extractor is faithful, and the gaps and the width defect are upstream.
+
+## What this does not measure
+
+Three limits, each of which would change the numbers if lifted:
+
+**Halfword 1 is sampled, not exhausted.** The default run probes six
+halfword-1 values per opcode. A form whose validity depends on halfword-1 bits
+those six do not distinguish will be misreported. `-deep` exhausts halfword 1
+for a single opcode; exhausting it for all of them is 2^32 probes, roughly
+five hours at the measured rate, and has not been run.
+
+**Operands are not compared, only validity and length.** Two decoders can
+agree that an encoding is a four-byte instruction and still disagree about
+what it does. At least two such disagreements are known and are *not* in the
+counts above:
+
+- With a zero displacement llvm-mc prints `goto 0` where the specification
+  prints `0x00000006`, so they disagree about whether a branch displacement is
+  relative to the instruction or to the one after it.
+- At condition codes `b` and `d` the specification says `jb`/`jbe` where
+  llvm-mc says `ifs (r# < #)`/`ifs (r# <= #)` — unsigned against signed.
+
+Comparing rendered text would find more of these, and also a great many false
+positives from pure syntax differences between the two disassemblers'
+conventions. That is a separate piece of work.
+
+**llvm-mc is the oracle, and it is not the hardware.** It is the vendor's own
+toolchain and the best available reference, but where it and the
+specification disagree, "the vendor's disassembler says otherwise" is the
+claim being made — not "silicon says otherwise". For the width disagreements
+the vendor's reading is corroborated by being self-consistent across all
+65,536 halfword-1 values while the specification's is not, but that is
+evidence, not proof.
+
+## A trap worth knowing about
+
+`llvm-mc --disassemble` reads its entire input as **one continuous byte
+stream**. Newlines are whitespace between hex bytes; they survive only as the
+line number on a warning. Two bytes on one line and two on the next decode as
+a single four-byte instruction:
+
+```console
+$ printf '0x10 0xee\n0x00 0x00\n' | llvm-mc --disassemble --show-encoding --triple=pi32v2
+	ifs (r0 > r0) {        ; encoding: [0x10,0xee,0x00,0x00]
+```
+
+So "one probe per line" does not isolate probes, and the same line gets
+different verdicts depending on what precedes it. Worse, a script that sends
+stderr to `/dev/null` loses the two-byte skip for each rejected encoding and
+silently misattributes every decode after the first rejection — which is
+exactly how two separate hand-rolled attempts at mapping the `0xff__` block
+produced two different and equally wrong answers before the work went through
+the checked path.
+
+`internal/oracle` handles this by placing each probe in a fixed 12-byte
+zero-padded slot. A run of zeros decodes as two-byte `nop`s, so the stream
+necessarily realigns on the next slot boundary. That is checked rather than
+trusted: `--show-encoding` makes every decode state the bytes it consumed, so
+the parser replays the whole stream from byte zero and asserts that every slot
+boundary was landed on exactly. A missed boundary is a hard error, because one
+would shift every later verdict.
+
+See `docs/GOTCHAS.md` for the rest of the traps.

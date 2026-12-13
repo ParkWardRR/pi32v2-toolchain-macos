@@ -269,6 +269,7 @@ tests/corpus/                 committed reproducers, with a README each
 samples/instruction-variety.c arithmetic, shifts, compares, branches,
                               loads/stores, 64-bit multiply, lockset/lockclr
 docs/GOTCHAS.md               the things that cost an afternoon
+docs/SPEC-COVERAGE.md         how complete the specification is, measured
 ROADMAP.md                    the analysis this rewrite came from
 NOTICE.md                     upstream attribution and licences
 ```

@@ -47,3 +47,22 @@ The defect therefore reaches every immediate the `or` form accepts, not a
 handful of encodings: 22 distinct ones appeared in a single 1200-program fuzz
 run. That is why the registry is keyed on the opcode and the over-matching
 mnemonic rather than on byte strings.
+
+### How far it actually reaches
+
+The fuzzer could only report what it reached. `pi32v2ctl gaps -deep 0xff04`
+probes one opcode against **all 65,536** halfword-1 values, and the answer for
+`0xff0c` — and for each of the other 15 opcodes in this family — is that it
+never agrees with the vendor, for any halfword-1 value at all:
+
+    agree                    0
+    width disagree       61,440
+    spec gap              4,096
+
+The 16 affected opcodes are the condition codes the specification's branch
+table has no production for (`4 5 6 7 a c e f`) across the two halfword-0
+bit-5 variants, so 1,048,576 encodings in total are read wrongly. The nine
+reproducers above are representatives, not the extent of it.
+
+See `docs/SPEC-COVERAGE.md` for the full measurement and for why Ghidra
+agreeing with pi32d here is what makes this upstream rather than ours.
