@@ -1,6 +1,6 @@
 # Notice — what is mine and what is not
 
-Two upstream projects make this repository possible. One of them is a
+Three upstream projects make this repository possible. One of them is a
 **dependency of the generated code in this repository**, which is a stronger
 relationship than the first version of this file described, and the most
 important thing on this page.
@@ -58,6 +58,27 @@ It is also the **reference decoder** for the cross-check: `llvm-objdump` from
 this toolchain is the vendor's own answer, and `pi32v2ctl verify` compares
 `pi32d` against it.
 
+## The JLFS container format is somebody else's reverse engineering
+
+- **Author:** [kagaimiq](https://github.com/kagaimiq)
+- **Sources:** https://github.com/kagaimiq/jielie (`datafmt/jlfs.md`, the format
+  description) and https://github.com/kagaimiq/jl-misctools
+  (`firmware/mkjlfs.py`, MIT, which writes images in that format)
+- **What it is:** the layout of a JieLi flash image — the 32-byte flash header,
+  the 32-byte member entries, the attribute bits, the CRC and the "ENC" cipher.
+
+`go/internal/jlfs` is an independent Go implementation written against that
+description and checked against `mkjlfs.py`'s behaviour. No code is vendored
+from either project, and no firmware is. But the format is not documented by
+JieLi, and knowing that attribute bit 6 means "compressed" — which is the whole
+reason `members` and `cat` exist — is their finding, not ours. Credit and star
+the upstream.
+
+What is *not* theirs, because nobody had written it down: the compressed-member
+codec. JieLi's own unpacker records `compressed = True` and stops. The block
+chain in `go/internal/jlfs/compress.go` was identified from the SPL's own
+decompressor and verified against stock artifacts, as described there.
+
 ## Ghidra
 
 - **Source:** https://ghidra-sre.org/
@@ -80,7 +101,8 @@ in the specification. See the spec-defect registry in
   exhaustive sweep
 - `crates/pi32v2-cli` — `pi32d`
 - `go/` — `pi32v2ctl`: setup, verification, differential fuzzer, sweep driver,
-  and the comparison logic
+  the comparison logic, and the firmware-reading commands (`disasm`,
+  `members`, `cat`) with `go/internal/jlfs`
 - `metal/sweep.metal`, `metal/sweep.m` — the GPU sweep and its driver
 - `ghidra/DumpAsm.java` — headless dump of Ghidra's decode in a diffable form
 - `samples/`, `tests/corpus/`, and the documentation

@@ -35,6 +35,43 @@ disagreements and over-matches, which no derived form can reach.
   instructions are 2, 4 or 6 bytes wide and a listing from a non-boundary is
   fiction rather than one wrong line.
 
+- **`pi32v2ctl members` and `pi32v2ctl cat`** — enumerate a JieLi image's
+  members and emit one decoded, closing
+  [#2](https://github.com/ParkWardRR/pi32v2-toolchain-macos/issues/2). A string
+  or symbol search over a *compressed* member returns silence that is
+  indistinguishable from the symbol being absent; that cost two published,
+  wrong findings, both traced to the same missed decode step. `members` lists
+  every member with its offset, size and attribute byte, descending into
+  directory members, and ends by naming each compressed one and printing the
+  `cat` command for it. `cat` decodes **by default** — an opt-in flag would
+  leave the silent-wrong-answer path as the one you get by typing the obvious
+  thing — with `-raw` for the stored bytes.
+
+  The container and the codec are in [`go/internal/jlfs`](go/internal/jlfs).
+  Two things there are not obvious and are pinned by tests. An absent flag does
+  not mean uncompressed: the updaters inside `ota.bin` are standalone blobs
+  with no entry of their own to carry bit 6, so a payload is also recognised
+  structurally, by walking its block chain and requiring the descriptors to
+  tile it exactly. And compression can *expand*: `uart_update.bin` stores
+  17,827 bytes and decodes to 17,676, so any rule based on the output being
+  smaller is wrong on real data. The codec is a 32-byte descriptor then a chain
+  of separately-sized LZ4 blocks, **linked** — a match reaches back into an
+  earlier block's output, so decoding each into a fresh buffer fails at the
+  first cross-block match. A decode that does not reach exactly the size the
+  header states is an error, never a short buffer returned as success.
+
+  Two traps in the container itself, both now gotchas of their own: 32 zero
+  bytes pass every check a JLFS entry has, since CRC-16 of thirty zeros is
+  zero, so a zeroed region of flash walks as a run of invented members; and
+  taking the first member-list base that parses is wrong, because base `0x20`
+  lands on the *second* entry of a list that starts at 0 and yields a list
+  silently missing its head.
+
+  Verified against a stock AC791N e-reader image: the member table and both
+  CRCs agree with the format description, and the three updater log strings
+  whose absence produced the original wrong finding return zero hits on the
+  compressed member and are present in the decoded one.
+
 - **Two gotchas from using this toolchain on a real firmware trace**
   ([`docs/GOTCHAS.md`](docs/GOTCHAS.md)). First, a recipe for disassembling a
   raw firmware window **at its true load address** — `.incbin` plus an `ld.lld`

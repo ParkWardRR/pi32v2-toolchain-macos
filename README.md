@@ -76,7 +76,13 @@ For the optional third opinion, install the SLEIGH module at the same pinned com
 
 ## Reading real firmware
 
+The commands above decode bytes you hand them. These three deal with the two
+ways a real firmware image makes you hand over the wrong bytes without telling
+you.
+
 ```sh
+./pi32v2ctl members flash.bin                    # what is in here, and what is compressed
+./pi32v2ctl cat flash.bin uboot.boot | strings   # one member, decoded
 ./pi32v2ctl disasm flash.bin -at 0x0200d9d8 -len 0x68 -load-base 0x02000000
 ```
 
@@ -91,6 +97,23 @@ confident, wrong listing, so the carve is printed above the listing. Addresses
 must be written `0x…`; a bare `0200d9d8` is refused rather than read as
 decimal. `-pi32d` decodes with `pi32d` instead, which needs no installed
 compiler and prints branch targets as absolute addresses.
+
+**`members` and `cat` stop a compressed member reading as an empty one.** A
+JieLi image is a container, and some members are compressed (attribute bit
+`0x40` — typically the SPL and the OTA updaters, not the app). Search a
+compressed member for a string and you get silence, which looks exactly like
+the string not being in the firmware. That has produced published, wrong
+findings. `members` says which members carry the flag; `cat` decodes **by
+default**, because an opt-in flag would leave the silent-wrong-answer path as
+the one you get by typing the obvious thing. `-raw` asks for the stored bytes.
+
+Two non-obvious things, both pinned by tests in [`go/internal/jlfs`](go/internal/jlfs):
+a missing flag does not mean uncompressed — the updaters inside `ota.bin` are
+standalone blobs with no entry to carry one, so a payload is also recognised by
+walking its block chain — and compression can *expand*, so no rule based on
+"the output is smaller" survives contact with real data. The codec is
+undocumented; see [docs/GOTCHAS.md](docs/GOTCHAS.md) and
+[NOTICE.md](NOTICE.md) for what is derived from whose work.
 
 ## The instruction set at a glance
 
@@ -424,9 +447,12 @@ crates/pi32v2-isa/extensions/ derived.ext — forms the specification lacks,
 crates/pi32v2-dis/            decoder, NEON paths, block framing, sweep
 crates/pi32v2-cli/            pi32d
 go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · sweep · bench
-                              · gaps · derive · disasm
+                              · gaps · derive · disasm · members · cat
 go/internal/derive/           form derivation, and the gate that makes it
                               trustworthy: verify before believing
+go/internal/jlfs/             the JieLi container: flash header, member
+                              entries, and the undocumented block-LZ4 codec a
+                              compressed member is stored in
 go/internal/oracle/           llvm-mc as a bulk oracle, with the stream
                               realignment checked rather than assumed
 go/internal/xcheck/           comparison, and the spec-defect registry
@@ -456,7 +482,7 @@ NOTICE.md                     upstream attribution and licences
 
 ```sh
 cargo test --release            # 130 tests
-(cd go && go test ./...)        # 103 tests
+(cd go && go test ./...)        # 133 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl fuzz -n 500         # differential fuzz
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU
@@ -475,6 +501,8 @@ Tests worth knowing about, because they encode things that were wrong at some po
 - `TestAWrongExpandedImmediateIsStillRejected` and `TestAWrongCountFieldIsStillRejected` — synthetic instruction sets that are non-linear in a way no rule here describes, including one that follows the specification's own mistaken `packedimm12` selector. The derivation must reject them, or its verification gate is decorative.
 - `TestTheTwoStatementsOfTheRuleAgree` — the expanded immediate stated twice, once as arithmetic and once as a table of bit positions, checked against each other over all 65,536 halfwords. The Rust twin is pinned to the same measured values, so the two implementations cannot drift apart.
 - `TestUnreachedSlotBoundaryIsAnError` — `llvm-mc` reads its whole input as one byte stream, so a probe harness that assumes one line is one probe misattributes every verdict after the first rejection. The oracle replays the stream and fails loudly instead.
+- `TestParseEntryRequiresHeaderCRC` and its neighbours in `go/internal/jlfs` — 32 zero bytes pass a CRC check, because CRC-16 of thirty zeros is zero. A zeroed region of flash therefore walks as an unbroken run of nameless members: fictional findings, every check satisfied. The degenerate case is rejected explicitly, and the base of the member list is chosen by which candidate accounts for more entries rather than by which parses first — taking the first is wrong in a way that looks right, since base `0x20` lands on the *second* entry of a list that starts at 0.
+- `TestDecompressRefusesShortResult` and `TestLooksCompressed` — a decode that does not reach exactly the size its header states must be an error, never a short buffer returned as success, since a short buffer is precisely how a missed decode becomes a confident wrong finding. And detection is structural, because `uart_update.bin` stores 17,827 bytes and decodes to 17,676: a codec that can expand its input cannot be recognised by its output being smaller.
 
 ## Gotchas
 
@@ -485,6 +513,8 @@ Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most tim
 - **Ghidra rejects paths with a dot-prefixed element** and resolves script bundles through a real path, so `/tmp` on macOS fails with what reads like a Java compile error.
 - **A raw-binary import isn't disassembled** — the analyzer marks nothing as code.
 - **Reassembling at address 0 hides every call target** — right for a boundary comparison, useless for reading firmware. `pi32v2ctl disasm` places the window at its real load address instead.
+- **A compressed member answers a string search with silence** indistinguishable from the symbol being absent. `pi32v2ctl members` says which members are compressed and `cat` decodes them.
+- **32 zero bytes are a valid JLFS entry** — CRC-16 of thirty zeros is zero, so a zeroed region of flash walks as a run of members that do not exist, with nothing failing.
 
 ## Contributing
 

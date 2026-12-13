@@ -14,6 +14,8 @@
 //	pi32v2ctl sweep     exhaustive encoding-space sweep, GPU vs CPU
 //	pi32v2ctl bench     compare pi32d against the Ghidra path, if present
 //	pi32v2ctl disasm    read a firmware window at its true load address
+//	pi32v2ctl members   what a firmware image contains, and what is compressed
+//	pi32v2ctl cat       one member's bytes, decoded if they are compressed
 package main
 
 import (
@@ -55,6 +57,12 @@ reading real firmware:
                    [-len N | -to 0xB]    address, so call targets are real
                    [-load-base 0xC]      addresses and -at accepts a pointer
                    [-pi32d]              read out of a table in the image
+  pi32v2ctl members <image>              list members, and say which carry the
+                                         compression flag
+  pi32v2ctl cat    <image> [member]      a member's bytes, DECODED if they are
+                   [-raw] [-o out]       compressed -- because a string search
+                   [-decompress]         over a compressed member answers with
+                                         silence that reads as absence
 
 environment:
   PREFIX         where the compiler lives (default ~/.pi32v2)
@@ -91,6 +99,10 @@ func main() {
 		err = cmdBench(args)
 	case "disasm":
 		err = cmdDisasm(args)
+	case "members":
+		err = cmdMembers(args)
+	case "cat":
+		err = cmdCat(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
