@@ -379,15 +379,22 @@ pub fn unreachable_forms(reached: &[bool]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode;
+    use crate::decode_pure;
     use pi32v2_isa::LEN_BY_HIGH_BYTE;
 
     #[test]
     fn classify_agrees_with_decode_on_what_is_an_instruction() {
-        // A verdict of Hole must mean decode() finds nothing, and any
+        // A verdict of Hole must mean decoding finds nothing, and any
         // resolved verdict must mean it finds something. Checked over a
         // deterministic spread rather than the whole space, which belongs
         // in the sweep binary rather than a unit test.
+        //
+        // Against `decode_pure`: `classify` is built from the specification's
+        // own tables and exists to characterise the specification's opcode
+        // space for the GPU sweep. A hole in the specification that a derived
+        // extension form can decode is still a hole in the specification, and
+        // calling it otherwise would make the sweep's "holes" figure mean
+        // something different from what the write-up says it means.
         let mut state = 0x12345678u32;
         for _ in 0..200_000 {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -402,7 +409,7 @@ mod tests {
                 0,
             ];
             let verdict = classify([hw0, hw1, 0]);
-            let decoded = decode(&bytes, 0).unwrap();
+            let decoded = decode_pure(&bytes, 0).unwrap();
             let known = decoded.form.is_some();
             match verdict {
                 Verdict::Hole => assert!(
@@ -438,7 +445,7 @@ mod tests {
                 0,
                 0,
             ];
-            let decoded = decode(&bytes, 0).unwrap();
+            let decoded = decode_pure(&bytes, 0).unwrap();
             match classify([hw0, hw1, 0]) {
                 Verdict::Hole => {}
                 // The classifier claims to predict the decoder's width in

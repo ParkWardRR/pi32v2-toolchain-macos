@@ -55,6 +55,18 @@ func Verify(o Oracle, f *Form, n int, rng *rand.Rand) (Encoding, error) {
 		want := texts[i]
 		got := f.Text(e)
 		if got != want {
+			// Two different failures wear the same clothes here, and telling
+			// them apart is the difference between a usable diagnosis and a
+			// misleading one. If the two renderings have the same shape, the
+			// operand model is wrong. If they do not, this encoding is a
+			// different instruction altogether, and the form's mask covers
+			// encodings belonging to something else -- which no amount of
+			// fixing the operand model will repair.
+			if !Parse(got).SameForm(Parse(want)) {
+				return e, fmt.Errorf(
+					"%s is a different instruction from the one the form describes: "+
+						"the form renders it as %q but the oracle says %q", e, got, want)
+			}
 			return e, fmt.Errorf("%s renders as %q but the oracle says %q", e, got, want)
 		}
 		f.Matched++

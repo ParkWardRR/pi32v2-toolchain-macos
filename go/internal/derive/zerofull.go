@@ -70,29 +70,52 @@ func TryZeroMeansFull(o Oracle, proto *Form, samples int, rng *rand.Rand) (*Form
 	return nil, reasons[0]
 }
 
-// correctZeroMeansFull rewrites a field derived from a zero base, if it fits
-// the pattern.
+// correctZeroMeansFull rewrites a field as a count field, if it fits the
+// pattern. Which pattern depends on what the field held in the base.
 //
-// The check is deliberately strict. Adding the base back must leave exactly
-// the powers of two from 1 up, one per bit, and the base must be the next
-// power of two after them. A field that is merely signed, or scaled, or
-// genuinely has a non-zero value at zero, fails all three.
+// From a base where the field is zero, every measured delta is short by the
+// base, as described above: add it back.
+//
+// From a base where the field is some non-zero k, the measurement is already
+// right. Setting a clear bit b moves the operand from k to k + 2^b, so the
+// delta *is* that bit's weight, and the stated base works out to zero. The
+// hypothesis is then wrong for exactly one encoding — the all-clear field,
+// which reads as 2^w and not as 0 — and that is why verification rejected it.
+// The correction is to say so.
+//
+// Either way the check is strict: the corrected weights must be precisely the
+// powers of two from 1 to 2^(w-1), one per bit. A field that is signed, or
+// scaled, or genuinely has a non-zero value at zero fails.
+//
+// The second pattern is the shape of an ordinary unsigned immediate, which
+// this would read as a count field if asked. It is only ever asked after the
+// plain reading has already failed verification, and the corrected reading has
+// to pass it, so an ordinary immediate can neither arrive here nor survive.
 func correctZeroMeansFull(f Field) (Field, int64, bool) {
 	if f.Kind != SlotNum || f.Packed != PackedNone || len(f.Weights) < 2 {
 		return Field{}, 0, false
 	}
 	w := len(f.Weights)
 	full := int64(1) << w
-	if f.Base != full {
+	// The amount to add back: the base for a zero-base derivation, nothing for
+	// a non-zero one.
+	var fixup int64
+	switch f.Base {
+	case full:
+		fixup = full
+	case 0:
+		fixup = 0
+	default:
 		return Field{}, 0, false
 	}
+
 	want := map[int64]bool{}
 	for i := 0; i < w; i++ {
 		want[1<<i] = true
 	}
 	out := Field{Slot: f.Slot, Kind: f.Kind, Weights: make(map[int]int64, w), ZeroMeans: full}
 	for b, delta := range f.Weights {
-		v := delta + f.Base
+		v := delta + fixup
 		if !want[v] {
 			return Field{}, 0, false
 		}

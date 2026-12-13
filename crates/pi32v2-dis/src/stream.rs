@@ -146,10 +146,24 @@ pub struct Line {
 /// Allocates one `String` per line; [`crate::Disassembler`] plus a reusable
 /// [`TextSink`] is the allocation-free path.
 pub fn listing(code: &[u8], base: u32) -> Vec<Line> {
+    listing_with(code, base, true)
+}
+
+/// As [`listing`], but using only the SLEIGH specification.
+pub fn listing_pure(code: &[u8], base: u32) -> Vec<Line> {
+    listing_with(code, base, false)
+}
+
+fn listing_with(code: &[u8], base: u32, extensions: bool) -> Vec<Line> {
     let mut state = StreamState::new();
     let mut sink = TextSink::new();
     let mut out = Vec::new();
-    for insn in crate::Disassembler::new(code, base) {
+    let dis = if extensions {
+        crate::Disassembler::new(code, base)
+    } else {
+        crate::Disassembler::new_pure(code, base)
+    };
+    for insn in dis {
         let framing = state.advance(&insn);
         sink.clear();
         if framing.parallel {

@@ -40,6 +40,16 @@ usage:
                                per-instruction output requires.
   pi32d --export-tables <f>    write the generated decode tables as a flat
                                binary, for the Metal sweep kernel
+      --pure-sleigh            decode with the SLEIGH specification alone,
+                               leaving out the derived extension forms. The
+                               default includes them, so pi32d decodes
+                               instructions the specification has no form for;
+                               those are reconstructed from the vendor
+                               assembler's behaviour and verified against it,
+                               but Ghidra cannot decode them at all. Use this
+                               whenever the output has to match Ghidra.
+                               --xcheck is always pure, flag or no flag: it
+                               exists only for that comparison.
   pi32d --sources              the SLEIGH source files these tables were
                                generated from, with their SHA-256 hashes, so
                                a Ghidra installation can be checked against
@@ -97,6 +107,11 @@ fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or(4);
     let mut witnesses = 32usize;
     let mut hw0_range: Option<core::ops::Range<u32>> = None;
+    // Decode with the SLEIGH specification alone, leaving out the derived
+    // extension forms. This is the faithful rendering: what it produces is
+    // what Ghidra produces from the same specification commit, which is what
+    // makes the three-way cross-check mean anything.
+    let mut pure = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -117,6 +132,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 hw0_range = Some(parse_range(v)?);
             }
             "--classify" => mode = Mode::Classify,
+            "--pure-sleigh" => pure = true,
             "--xcheck" => mode = Mode::Xcheck,
             "--stats" => mode = Mode::Stats,
             "--sync" => mode = Mode::Sync,
@@ -147,7 +163,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Mode::Classify = mode {
         let stdout = std::io::stdout();
         let mut out = BufWriter::with_capacity(1 << 20, stdout.lock());
-        classify_cmd(&mut out).map_err(|e| e.to_string())?;
+        classify_cmd(pure, &mut out).map_err(|e| e.to_string())?;
         return out.flush().map_err(|e| e.to_string());
     }
 
@@ -160,7 +176,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let stdout = std::io::stdout();
     let mut out = BufWriter::with_capacity(1 << 20, stdout.lock());
     let r = match mode {
-        Mode::Listing => listing(&code, base, &mut out),
+        Mode::Listing => listing(&code, base, pure, &mut out),
         Mode::Xcheck => xcheck(&code, base, &mut out),
         Mode::Stats => stats(&code, base, &mut out),
         Mode::Sync => sync(&code, &mut out),
@@ -212,16 +228,19 @@ enum Mode {
 ///
 /// `<text>` is not escaped and can itself contain `|`, so a reader must split
 /// into at most five fields rather than on every separator.
-fn classify_cmd(out: &mut impl Write) -> std::io::Result<()> {
+fn classify_cmd(pure: bool, out: &mut impl Write) -> std::io::Result<()> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    classify_lines(&input, out)
+    classify_lines(&input, pure, out)
 }
 
 /// The body of [`classify_cmd`], taking its input as a string so the output
 /// format can be tested. That format is a contract with `pi32v2ctl gaps`,
 /// which reads it field by field.
-fn classify_lines(input: &str, out: &mut impl Write) -> std::io::Result<()> {
+/// `pure` restricts the verdict to the SLEIGH specification. With it false, an
+/// encoding the specification cannot decode but a derived extension form can
+/// is reported as `derived` rather than `hole`.
+fn classify_lines(input: &str, pure: bool, out: &mut impl Write) -> std::io::Result<()> {
     use pi32v2_dis::sweep::{Verdict, classify};
 
     let mut hex = String::new();
@@ -263,6 +282,29 @@ fn classify_lines(input: &str, out: &mut impl Write) -> std::io::Result<()> {
             Verdict::Ambiguous { .. } => "ambiguous",
         };
         let Some(width) = verdict.width() else {
+            // The specification has no form. A derived one may still have
+            // one, and `classify` cannot see those: it is built from the
+            // specification's own tables and deliberately describes only the
+            // specification's opcode space.
+            if !pure {
+                if let Some(insn) = pi32v2_dis::decode(&buf[..], 0) {
+                    if insn.is_known() && insn.len as usize <= bytes.len() {
+                        hex.clear();
+                        bulk::format_hex(insn.byte_slice(), &mut hex);
+                        sink.clear();
+                        insn.render(&mut sink);
+                        writeln!(out, "PI32C|{lineno}|{hex}|derived|{}", sink.as_str())?;
+                        continue;
+                    }
+                    // A derived form matched on padding the caller never
+                    // supplied. Same rule as below: report the truncation
+                    // rather than invent a decode over invented bytes.
+                    if insn.is_known() {
+                        writeln!(out, "PI32C|{lineno}||truncated|")?;
+                        continue;
+                    }
+                }
+            }
             writeln!(out, "PI32C|{lineno}||{name}|")?;
             continue;
         };
@@ -277,14 +319,15 @@ fn classify_lines(input: &str, out: &mut impl Write) -> std::io::Result<()> {
 
         hex.clear();
         bulk::format_hex(&buf[..width as usize], &mut hex);
-        match pi32v2_dis::decode(&buf[..], 0) {
+        match pi32v2_dis::decode_pure(&buf[..], 0) {
             Some(insn) => {
                 sink.clear();
                 insn.render(&mut sink);
                 writeln!(out, "PI32C|{lineno}|{hex}|{name}|{}", sink.as_str())?;
             }
-            // classify() said a form matches, so decode() must agree: they
-            // read the same tables. Never expected; reported, not panicked on.
+            // classify() said a specification form matches, so decode_pure()
+            // must agree: they read the same tables. Never expected; reported,
+            // not panicked on.
             None => writeln!(out, "PI32C|{lineno}|{hex}|{name}|<decode-disagrees>")?,
         }
     }
@@ -542,9 +585,14 @@ fn spec() -> Result<(), String> {
 }
 
 /// A human-readable listing, with block structure.
-fn listing(code: &[u8], base: u32, out: &mut impl Write) -> std::io::Result<()> {
+fn listing(code: &[u8], base: u32, pure: bool, out: &mut impl Write) -> std::io::Result<()> {
     let mut hex = String::new();
-    for line in stream::listing(code, base) {
+    let lines = if pure {
+        stream::listing_pure(code, base)
+    } else {
+        stream::listing(code, base)
+    };
+    for line in lines {
         hex.clear();
         bulk::format_hex(&line.bytes[..line.len as usize], &mut hex);
         let indent = "  ".repeat(line.framing.depth as usize);
@@ -567,10 +615,17 @@ fn listing(code: &[u8], base: u32, out: &mut impl Write) -> std::io::Result<()> 
 /// Deliberately the same shape the retired `DumpAsm.java` emitted, so the
 /// cross-check's comparison logic did not have to change when the decoder
 /// did.
+/// Always pure, whatever `--pure-sleigh` says.
+///
+/// This mode exists only to be compared against another disassembler reading
+/// the same SLEIGH specification. Emitting a derived form here would make the
+/// cross-check report a disagreement at every encoding the specification
+/// cannot decode -- which is the one thing we already know -- and would bury
+/// any real disagreement in that noise.
 fn xcheck(code: &[u8], base: u32, out: &mut impl Write) -> std::io::Result<()> {
     let mut hex = String::new();
     let mut sink = pi32v2_isa::TextSink::new();
-    for insn in Disassembler::new(code, base) {
+    for insn in Disassembler::new_pure(code, base) {
         hex.clear();
         bulk::format_hex(insn.byte_slice(), &mut hex);
         sink.clear();
@@ -764,7 +819,7 @@ mod tests {
     fn listing_emits_one_line_per_instruction_plus_brackets() {
         let code = [0x10, 0x1c, 0x81, 0xa5, 0x80, 0x00];
         let mut out = Vec::new();
-        listing(&code, 0, &mut out).unwrap();
+        listing(&code, 0, false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 3);
     }
@@ -787,8 +842,17 @@ mod tests {
     }
 
     fn classify(input: &str) -> Vec<String> {
+        classify_mode(input, false)
+    }
+
+    /// Specification only, as `--pure-sleigh` gives.
+    fn classify_pure(input: &str) -> Vec<String> {
+        classify_mode(input, true)
+    }
+
+    fn classify_mode(input: &str, pure: bool) -> Vec<String> {
         let mut out = Vec::new();
-        classify_lines(input, &mut out).unwrap();
+        classify_lines(input, pure, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -878,15 +942,32 @@ mod tests {
     /// invention and must not be presented as the caller's data.
     #[test]
     fn classify_reports_truncation_rather_than_decoding_its_own_padding() {
-        // A 4-byte form reached from only 2 submitted bytes.
-        let lines = classify("0x10 0xee\n");
-        let verdict = lines[0].split('|').nth(3).unwrap();
-        assert!(
-            verdict == "truncated" || verdict == "hole",
-            "2 bytes of a 4-byte form gave {verdict:?}: {lines:?}"
-        );
-        // ...and with the bytes actually supplied, it decodes.
-        let full = classify("0x10 0xee 0x00 0x00\n");
+        // A 4-byte form reached from only 2 submitted bytes. The guard has to
+        // hold for derived forms too, which is why this is checked in the
+        // default mode and not only the pure one.
+        for lines in [classify("0x10 0xee\n"), classify_pure("0x10 0xee\n")] {
+            let verdict = lines[0].split('|').nth(3).unwrap();
+            assert!(
+                verdict == "truncated" || verdict == "hole",
+                "2 bytes of a 4-byte form gave {verdict:?}: {lines:?}"
+            );
+        }
+
+        // With the bytes actually supplied, the specification still has no
+        // form for this encoding -- it is one of the 6036 it cannot decode --
+        // but a derived form does, so the two modes disagree here by design.
+        let full = classify_pure("0x10 0xee 0x00 0x00\n");
         assert_eq!(full[0].split('|').nth(3).unwrap(), "hole", "{full:?}");
+        let full = classify("0x10 0xee 0x00 0x00\n");
+        assert_eq!(full[0].split('|').nth(3).unwrap(), "derived", "{full:?}");
+        // And the derived line must still carry all five fields and the bytes
+        // it actually consumed.
+        let fields: Vec<&str> = full[0].splitn(5, '|').collect();
+        assert_eq!(fields.len(), 5, "{full:?}");
+        assert_eq!(fields[2], "10 ee 00 00", "{full:?}");
+        assert!(
+            !fields[4].is_empty(),
+            "derived line rendered nothing: {full:?}"
+        );
     }
 }

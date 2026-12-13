@@ -35,9 +35,17 @@ import (
 //	  template  <text with {0}, {1}, ... for operands>
 //	  slot      <n> reg|imm <spelling>
 //	  field     <slot> <base> <bit>:<weight> <bit>:<weight> ...
+//	  count     <slot> <full> <bit>:<weight> <bit>:<weight> ...
+//	  packed    <slot> packed12|notpacked12 <halfword>
 //	  const     <slot> <value>
 //	  evidence  <encoding bytes> <rendered text>
 //	  verified  <matched>/<checked>
+//
+// An operand gets exactly one of `field`, `count`, `packed` or `const`. The
+// three operand models are separate line types rather than extra columns on
+// `field` so that a reader which does not know one of them fails loudly on an
+// unknown keyword instead of quietly decoding it as a linear field — which is
+// what a `field` line with no bits would have done.
 
 func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples int, seed int64) (int, error) {
 	forms := res.Accepted()
@@ -87,7 +95,15 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 			fmt.Fprintf(&b, "  slot      %d %s %s\n", j, s.Kind, spellingOf(s))
 		}
 		for _, fl := range f.Fields {
-			fmt.Fprintf(&b, "  field     %d %d", fl.Slot, fl.Base)
+			switch {
+			case fl.Packed != derive.PackedNone:
+				fmt.Fprintf(&b, "  packed    %d %s %d\n", fl.Slot, fl.Packed, fl.PackedHW)
+				continue
+			case fl.ZeroMeans != 0:
+				fmt.Fprintf(&b, "  count     %d %d", fl.Slot, fl.ZeroMeans)
+			default:
+				fmt.Fprintf(&b, "  field     %d %d", fl.Slot, fl.Base)
+			}
 			for _, bit := range fl.Bits() {
 				fmt.Fprintf(&b, " %d:%d", bit, fl.Weights[bit])
 			}
@@ -112,16 +128,18 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 }
 
 // spellingOf records how llvm-mc printed this operand, so the Rust renderer
-// can reproduce it exactly. `dec` for a plain integer, `hex` for `0x..`,
-// `HEX` for `0X..`; registers carry their own prefix and need nothing.
+// can reproduce it exactly: `dec` for a plain integer, `hex` for `0x` followed
+// by uppercase digits, `r` for a register, which carries its own prefix.
+//
+// There is no lowercase-hex or `0X` spelling because the oracle has none: over
+// all 65536 halfword-0 values against four fillers it printed 2124 hex
+// literals with a letter digit, every one uppercase, and never a `0X` prefix.
 func spellingOf(s derive.Slot) string {
 	switch {
 	case s.Kind == derive.SlotReg:
 		return "r"
-	case strings.HasPrefix(s.Text, "0x"):
+	case strings.HasPrefix(s.Text, "0x"), strings.HasPrefix(s.Text, "0X"):
 		return "hex"
-	case strings.HasPrefix(s.Text, "0X"):
-		return "HEX"
 	default:
 		return "dec"
 	}

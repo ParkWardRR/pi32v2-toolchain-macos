@@ -129,6 +129,9 @@ func cmdGaps(args []string) error {
 	widthsOnly := fs.Bool("width-only", false, "report only width disagreements")
 	dump := fs.Bool("dump", false, "print every probe's two verdicts, agreements included")
 	fill1 := fs.String("fill", "", "probe only this halfword-1 value (hex), instead of the sample")
+	pure := fs.Bool("pure", true,
+		"measure the SLEIGH specification alone; -pure=false measures pi32d as shipped,\n"+
+			"\tincluding the derived extension forms")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,7 +162,11 @@ func cmdGaps(args []string) error {
 		fills, exhaustive = []uint16{uint16(v)}, false
 	}
 
-	fmt.Printf("==> specification coverage: SLEIGH vs llvm-mc, over the opcode space\n")
+	subject := "specification coverage: SLEIGH"
+	if !*pure {
+		subject = "decoder coverage: pi32d as shipped"
+	}
+	fmt.Printf("==> %s vs llvm-mc, over the opcode space\n", subject)
 	if exhaustive {
 		fmt.Printf("    halfword 0 0x%04x (one opcode)\n", lo)
 		fmt.Printf("    halfword 1 all 65536 values\n")
@@ -169,7 +176,12 @@ func cmdGaps(args []string) error {
 	}
 	fmt.Printf("    probes     %d\n", (hi-lo)*uint32(len(fills)))
 	fmt.Printf("    spec       %s\n", shortSHA(toolchain.SpecCommit))
-	fmt.Printf("    oracle     %s\n\n", mc)
+	fmt.Printf("    oracle     %s\n", mc)
+	if *pure {
+		fmt.Printf("    decoder    --pure-sleigh (specification forms only)\n\n")
+	} else {
+		fmt.Printf("    decoder    default (specification plus derived forms)\n\n")
+	}
 
 	start := time.Now()
 	probes, keys := buildGapProbes(lo, hi, fills)
@@ -178,7 +190,7 @@ func cmdGaps(args []string) error {
 	if err != nil {
 		return fmt.Errorf("llvm-mc oracle: %w", err)
 	}
-	spec, err := runClassify(pi32d, probes)
+	spec, err := runClassify(pi32d, *pure, probes)
 	if err != nil {
 		return fmt.Errorf("pi32d --classify: %w", err)
 	}
@@ -305,7 +317,7 @@ func buildGapProbes(lo, hi uint32, fills []uint16) ([][]byte, []gapKey) {
 
 // specVerdict is one line of `pi32d --classify` output.
 type specVerdict struct {
-	kind string // hole, forced, tiebreak, ambiguous, truncated, malformed
+	kind string // hole, forced, tiebreak, ambiguous, derived, truncated, malformed
 	len  int
 	text string
 }
@@ -313,6 +325,12 @@ type specVerdict struct {
 func (s specVerdict) valid() bool {
 	switch s.kind {
 	case "forced", "tiebreak", "ambiguous":
+		return true
+	case "derived":
+		// pi32d decoded it with a derived extension form, which exists
+		// precisely because the specification cannot. Counting it as valid is
+		// what lets this tool measure the extension layer; run pi32d with
+		// --pure-sleigh to measure the specification alone.
 		return true
 	}
 	return false
@@ -323,7 +341,14 @@ func (s specVerdict) valid() bool {
 // order rather than trusted, so a dropped or reordered line is an error
 // instead of a silent misattribution — the same discipline the oracle parser
 // applies to llvm-mc.
-func runClassify(pi32d string, probes [][]byte) ([]specVerdict, error) {
+//
+// pure selects `--pure-sleigh`, which must be set by any caller measuring the
+// specification. Without it pi32d also decodes with the derived extension
+// forms, and a measurement of "what the specification cannot do" that counts
+// the derivation's own output as specification coverage would report the gap
+// closing simply because something filled it — and `pi32v2ctl derive` would
+// then find no candidates at all on a second run.
+func runClassify(pi32d string, pure bool, probes [][]byte) ([]specVerdict, error) {
 	var in bytes.Buffer
 	in.Grow(len(probes) * 30)
 	for _, p := range probes {
@@ -336,7 +361,11 @@ func runClassify(pi32d string, probes [][]byte) ([]specVerdict, error) {
 		in.WriteByte('\n')
 	}
 
-	cmd := exec.Command(pi32d, "--classify")
+	args := []string{"--classify"}
+	if pure {
+		args = append(args, "--pure-sleigh")
+	}
+	cmd := exec.Command(pi32d, args...)
 	cmd.Stdin = &in
 	var out bytes.Buffer
 	cmd.Stdout = &out

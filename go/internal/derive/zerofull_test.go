@@ -89,6 +89,26 @@ func TestTheCountFieldCorrectionRecoversPlainPowersOfTwo(t *testing.T) {
 		t.Error("a full field did not evaluate to 15")
 	}
 
+	// The other pattern: derived from a base where the field was already
+	// non-zero, so the weights are right and only the all-clear case is not.
+	// This is the shape of an ordinary unsigned immediate, and is accepted
+	// here only because nothing reaches this function until the plain reading
+	// has already failed verification.
+	fromNonZero := Field{
+		Slot: 2, Kind: SlotNum, Base: 0,
+		Weights: map[int]int64{16: 1, 17: 2, 18: 4, 19: 8, 20: 16},
+	}
+	got2, full2, ok2 := correctZeroMeansFull(fromNonZero)
+	if !ok2 || full2 != 32 {
+		t.Fatalf("a non-zero-base count field was not recognised (full=%d ok=%v)", full2, ok2)
+	}
+	if got2.Eval(Encoding{0, 0x0000, 0}) != 32 {
+		t.Error("an all-clear field did not evaluate to 32")
+	}
+	if got2.Eval(Encoding{0, 0x0011, 0}) != 17 {
+		t.Errorf("got %d, want 17", got2.Eval(Encoding{0, 0x0011, 0}))
+	}
+
 	// A non-contiguous field is fine — the real `<>=` count is split across
 	// halfword 1 bits 0..3 and 8..9 — as long as the weights come out as the
 	// powers of two.
@@ -116,6 +136,10 @@ func TestTheCountFieldCorrectionRefusesWhatDoesNotFit(t *testing.T) {
 			Weights: map[int]int64{16: -31, 17: -30, 18: -28, 19: -24}}},
 		{"an ordinary signed immediate", Field{Kind: SlotNum, Base: 0,
 			Weights: map[int]int64{16: 1, 17: 2, 18: 4, 19: -8}}},
+		{"a zero base with scaled weights", Field{Kind: SlotNum, Base: 0,
+			Weights: map[int]int64{16: 2, 17: 4, 18: 8, 19: 16}}},
+		{"a base that is neither zero nor the full width", Field{Kind: SlotNum, Base: 7,
+			Weights: map[int]int64{16: 1, 17: 2, 18: 4, 19: 8}}},
 		{"a scaled field", Field{Kind: SlotNum, Base: 16,
 			Weights: map[int]int64{16: 2 - 16, 17: 4 - 16, 18: 8 - 16, 19: 16 - 16}}},
 		{"a single bit", Field{Kind: SlotNum, Base: 2,

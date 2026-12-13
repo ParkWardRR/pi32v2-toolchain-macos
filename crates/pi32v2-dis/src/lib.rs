@@ -29,8 +29,8 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use pi32v2_isa::{
-    BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, ExtraCmp, FORMS,
-    FormDef, Sink, TextSink,
+    BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0, EXT_CAND_IDS,
+    EXT_CAND_SPANS, EXT_FORMS, ExtraCmp, FORMS, FormDef, Sink, TextSink,
 };
 
 pub mod bulk;
@@ -97,14 +97,39 @@ impl Group {
     }
 }
 
+/// Which table a decoded instruction's form came from.
+///
+/// The distinction is load-bearing, not bookkeeping. A `Spec` form is a
+/// faithful rendering of the ghidra-jieli SLEIGH specification, and a listing
+/// made only of those is what the three-way cross-check against Ghidra
+/// compares. An `Ext` form was reconstructed from the vendor assembler's
+/// behaviour for an instruction the specification has no form for at all; it
+/// is verified against that assembler, but Ghidra will not agree with it,
+/// because Ghidra cannot decode the encoding in the first place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormRef {
+    /// Index into [`pi32v2_isa::FORMS`].
+    Spec(u16),
+    /// Index into [`pi32v2_isa::EXT_FORMS`].
+    Ext(u16),
+}
+
+impl FormRef {
+    /// Whether this form came from the specification rather than measurement.
+    #[inline]
+    pub fn is_spec(&self) -> bool {
+        matches!(self, FormRef::Spec(_))
+    }
+}
+
 /// One decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Insn {
     pub addr: u32,
     /// 2, 4 or 6.
     pub len: u8,
-    /// Index into [`pi32v2_isa::FORMS`], or `None` when nothing matched.
-    pub form: Option<u16>,
+    /// Which form matched, or `None` when nothing did.
+    pub form: Option<FormRef>,
     pub group: Group,
     /// The instruction's bytes, `len` of them valid.
     pub bytes: [u8; 6],
@@ -134,27 +159,52 @@ impl Insn {
         self.addr.wrapping_add(self.len as u32)
     }
 
+    /// The specification form that matched, if the match came from the
+    /// specification at all.
     pub fn def(&self) -> Option<&'static FormDef> {
-        self.form.map(|i| &FORMS[i as usize])
+        match self.form {
+            Some(FormRef::Spec(i)) => Some(&FORMS[i as usize]),
+            _ => None,
+        }
     }
 
     pub fn mnemonic(&self) -> &'static str {
-        self.def().map(|d| d.mnemonic).unwrap_or("<unknown>")
+        match self.form {
+            Some(FormRef::Spec(i)) => FORMS[i as usize].mnemonic,
+            // A derived form has no mnemonic field: it was never parsed into
+            // one, only measured as a rendering. The first word of its
+            // template is the closest honest answer.
+            Some(FormRef::Ext(i)) => first_word(EXT_FORMS[i as usize].template),
+            None => "<unknown>",
+        }
     }
 
-    /// The SLEIGH file and line this form came from.
+    /// The SLEIGH file and line this form came from, or `"derived"` for a form
+    /// that came from measurement rather than from the specification.
     pub fn spec_src(&self) -> &'static str {
-        self.def().map(|d| d.src).unwrap_or("")
+        match self.form {
+            Some(FormRef::Spec(i)) => FORMS[i as usize].src,
+            Some(FormRef::Ext(_)) => "derived",
+            None => "",
+        }
     }
 
     pub fn is_known(&self) -> bool {
         self.form.is_some()
     }
 
+    /// Whether this instruction was decoded by the specification alone.
+    pub fn is_spec(&self) -> bool {
+        self.form.is_some_and(|f| f.is_spec())
+    }
+
     /// Render the operands into a sink.
     pub fn render(&self, out: &mut dyn Sink) {
         match self.form {
-            Some(id) => pi32v2_isa::render(id, &self.halfwords(), self.next_addr(), out),
+            Some(FormRef::Spec(id)) => {
+                pi32v2_isa::render(id, &self.halfwords(), self.next_addr(), out)
+            }
+            Some(FormRef::Ext(id)) => pi32v2_isa::ext::render(id as usize, &self.halfwords(), out),
             None => out.lit("<unknown>"),
         }
     }
@@ -168,12 +218,42 @@ impl Insn {
     }
 }
 
-/// Decode the instruction at the start of `code`.
+/// The first whitespace-delimited word of a derived form's template, used as a
+/// stand-in mnemonic.
+///
+/// Approximate by nature: a template like `[{0}+{1}] &= {2}` has no mnemonic
+/// to take, and yields `[{0}+{1}]`. Callers that need a real mnemonic should
+/// check [`Insn::is_spec`] first; this exists so that grouping and counting by
+/// mnemonic does not have to special-case derived forms.
+fn first_word(template: &'static str) -> &'static str {
+    match template.find(|c: char| c.is_whitespace()) {
+        Some(i) => &template[..i],
+        None => template,
+    }
+}
+
+/// Decode the instruction at the start of `code`, using the specification and
+/// the derived extension forms.
 ///
 /// Returns `None` only when fewer than two bytes remain. An unrecognised
 /// encoding still yields an `Insn`, with `form: None` and `len: 2`, so a
 /// sweep can resynchronise at the next aligned halfword rather than stopping.
+///
+/// Use [`decode_pure`] when the result has to match Ghidra.
 pub fn decode(code: &[u8], addr: u32) -> Option<Insn> {
+    decode_with(code, addr, true)
+}
+
+/// Decode using only the SLEIGH specification.
+///
+/// This is the faithful rendering: what it decodes, and how, is what Ghidra
+/// decodes from the same specification commit. The three-way cross-check
+/// depends on that, so it must go through here and not through [`decode`].
+pub fn decode_pure(code: &[u8], addr: u32) -> Option<Insn> {
+    decode_with(code, addr, false)
+}
+
+fn decode_with(code: &[u8], addr: u32, extensions: bool) -> Option<Insn> {
     if code.len() < 2 {
         return None;
     }
@@ -225,10 +305,40 @@ pub fn decode(code: &[u8], addr: u32) -> Option<Insn> {
         return Some(Insn {
             addr,
             len: f.len,
-            form: Some(id),
+            form: Some(FormRef::Spec(id)),
             group,
             bytes,
         });
+    }
+
+    // The specification has no form for this encoding. Try the derived ones,
+    // which exist only for exactly this case -- a derived form is never
+    // consulted for an encoding the specification can decode, so adding them
+    // cannot change any listing the specification already produced.
+    if extensions {
+        let (start, count) = EXT_CAND_SPANS[bucket];
+        for k in 0..count as usize {
+            let id = EXT_CAND_IDS[start as usize + k] as usize;
+            let f = &EXT_FORMS[id];
+            if (f.len as usize) > code.len() {
+                continue;
+            }
+            if hw0 & f.masks[0] != f.values[0]
+                || hw[1] & f.masks[1] != f.values[1]
+                || hw[2] & f.masks[2] != f.values[2]
+            {
+                continue;
+            }
+            let mut bytes = [0u8; 6];
+            bytes[..f.len as usize].copy_from_slice(&code[..f.len as usize]);
+            return Some(Insn {
+                addr,
+                len: f.len,
+                form: Some(FormRef::Ext(id as u16)),
+                group,
+                bytes,
+            });
+        }
     }
 
     // Nothing matched. Report two bytes so the caller realigns.
@@ -375,14 +485,26 @@ pub struct Disassembler<'a> {
     code: &'a [u8],
     base: u32,
     offset: usize,
+    extensions: bool,
 }
 
 impl<'a> Disassembler<'a> {
+    /// A disassembler using the specification and the derived extension forms.
     pub fn new(code: &'a [u8], base: u32) -> Self {
         Self {
             code,
             base,
             offset: 0,
+            extensions: true,
+        }
+    }
+
+    /// A disassembler using only the SLEIGH specification, so its listing is
+    /// what Ghidra produces from the same specification commit.
+    pub fn new_pure(code: &'a [u8], base: u32) -> Self {
+        Self {
+            extensions: false,
+            ..Self::new(code, base)
         }
     }
 
@@ -397,9 +519,99 @@ impl Iterator for Disassembler<'_> {
 
     fn next(&mut self) -> Option<Insn> {
         let rest = self.code.get(self.offset..)?;
-        let insn = decode(rest, self.base.wrapping_add(self.offset as u32))?;
+        let insn = decode_with(
+            rest,
+            self.base.wrapping_add(self.offset as u32),
+            self.extensions,
+        )?;
         self.offset += insn.len as usize;
         Some(insn)
+    }
+}
+
+#[cfg(test)]
+mod ext_tests {
+    use super::*;
+
+    /// The one invariant the extension layer must never break.
+    ///
+    /// Adding derived forms is only safe if they are invisible wherever the
+    /// specification already has an answer. The decoder enforces that by
+    /// consulting them only after every specification candidate has been
+    /// rejected; this checks it over the whole halfword-0 space against
+    /// several fillers, so a future reordering that consults them earlier
+    /// fails loudly rather than quietly rewriting listings.
+    #[test]
+    fn extensions_never_change_a_specification_decode() {
+        for fill in [0x0000u16, 0xffff, 0x5a5a, 0x1c10] {
+            let f = fill.to_le_bytes();
+            for hw0 in 0u32..=0xFFFF {
+                let b = (hw0 as u16).to_le_bytes();
+                let code = [b[0], b[1], f[0], f[1], f[0], f[1]];
+                let pure = decode_pure(&code, 0).unwrap();
+                let with_ext = decode(&code, 0).unwrap();
+                if pure.form.is_some() {
+                    assert_eq!(
+                        pure, with_ext,
+                        "hw0 {hw0:#06x} fill {fill:#06x}: the extension layer \
+                         changed a decode the specification already had"
+                    );
+                }
+            }
+        }
+    }
+
+    /// And the converse: where the extensions do fire, the specification had
+    /// nothing. Without this the test above would pass trivially if the
+    /// extension table were empty or never reached.
+    #[test]
+    fn extensions_fire_only_where_the_specification_is_silent_and_do_fire() {
+        let mut fired = 0usize;
+        for hw0 in 0u32..=0xFFFF {
+            let b = (hw0 as u16).to_le_bytes();
+            let code = [b[0], b[1], 0x00, 0x00, 0x00, 0x00];
+            let with_ext = decode(&code, 0).unwrap();
+            if let Some(FormRef::Ext(_)) = with_ext.form {
+                fired += 1;
+                assert!(
+                    decode_pure(&code, 0).unwrap().form.is_none(),
+                    "hw0 {hw0:#06x}: an extension form won over a specification form"
+                );
+            }
+        }
+        // The derivation covered 6036 halfword-0 values that the
+        // specification cannot decode. Not all of them decode under a zero
+        // filler -- a form may constrain halfword 1 -- so this is a floor,
+        // not the exact figure, and it exists to catch the table going empty.
+        assert!(
+            fired > 4000,
+            "only {fired} encodings reached an extension form; the table looks unwired"
+        );
+    }
+
+    /// A derived form must render its own evidence encoding as something, and
+    /// never leave a template placeholder behind.
+    #[test]
+    fn every_derived_form_renders_without_leaking_a_placeholder() {
+        for (id, f) in pi32v2_isa::EXT_FORMS.iter().enumerate() {
+            let hw = [f.values[0], f.values[1], f.values[2]];
+            let mut bytes = [0u8; 6];
+            bytes[0..2].copy_from_slice(&hw[0].to_le_bytes());
+            bytes[2..4].copy_from_slice(&hw[1].to_le_bytes());
+            bytes[4..6].copy_from_slice(&hw[2].to_le_bytes());
+            let insn = Insn {
+                addr: 0,
+                len: f.len,
+                form: Some(FormRef::Ext(id as u16)),
+                group: Group::from_prefix(hw[0]),
+                bytes,
+            };
+            let text = insn.text();
+            assert!(!text.is_empty(), "form {id} rendered nothing");
+            assert_eq!(insn.spec_src(), "derived");
+            assert!(!insn.is_spec());
+            assert!(insn.is_known());
+        }
     }
 }
 

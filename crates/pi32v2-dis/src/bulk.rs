@@ -41,6 +41,13 @@ pub fn decode_all(code: &[u8], base: u32) -> Vec<Insn> {
     out
 }
 
+/// As [`decode_all`], but using only the SLEIGH specification.
+pub fn decode_all_pure(code: &[u8], base: u32) -> Vec<Insn> {
+    let mut out = Vec::with_capacity(code.len() / 2);
+    out.extend(crate::Disassembler::new_pure(code, base));
+    out
+}
+
 /// Instruction boundaries over a whole buffer, as byte offsets.
 ///
 /// Computed by decoding, for the reason in the module documentation: no
@@ -202,6 +209,7 @@ unsafe fn format_hex_neon(bytes: &[u8], out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode_pure;
 
     fn sample() -> Vec<u8> {
         // The committed cross-check sample's instructions, spanning all
@@ -231,6 +239,14 @@ mod tests {
         // The soundness claim, checked over the entire halfword space: where
         // the table commits to a length, a full decode must agree. This is
         // the test that rejected the earlier, larger table.
+        //
+        // Against `decode_pure`, because the table is generated from the
+        // specification's forms and describes the specification's opcode
+        // space -- 34 of its 54 sound entries say "2 bytes" precisely because
+        // no specification form can match. A derived extension form decoding
+        // one of those as 4 bytes does not make the table unsound; it makes it
+        // a statement about a different thing. The invariant that matters for
+        // extensions is tested in `extensions_never_change_a_specification_decode`.
         for w in 0u32..=0xFFFF {
             let b = (w as u16).to_le_bytes();
             let code = [b[0], b[1], 0x00, 0x00, 0x00, 0x00];
@@ -238,7 +254,7 @@ mod tests {
             if hint == 0 {
                 continue;
             }
-            let actual = decode(&code, 0).unwrap().len;
+            let actual = decode_pure(&code, 0).unwrap().len;
             assert_eq!(
                 hint, actual,
                 "halfword {w:#06x} (high byte {:#04x}): table says {hint}, decoder says {actual}",

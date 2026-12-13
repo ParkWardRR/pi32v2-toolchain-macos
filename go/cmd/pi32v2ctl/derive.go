@@ -102,7 +102,12 @@ func cmdDerive(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("==> %d halfword-0 values the specification cannot decode\n\n", len(cands))
+	distinct := map[uint16]bool{}
+	for _, c := range cands {
+		distinct[c.HW0] = true
+	}
+	fmt.Printf("==> %d halfword-0 values the specification cannot fully decode,\n"+
+		"    across %d (halfword 0, filler) probes it fails\n\n", len(distinct), len(cands))
 
 	var logw *os.File
 	if *verbose {
@@ -144,33 +149,41 @@ func gapCandidates(mc, pi32d string, lo, hi uint32, fills []uint16) ([]derive.Ca
 	if err != nil {
 		return nil, fmt.Errorf("llvm-mc oracle: %w", err)
 	}
-	spec, err := runClassify(pi32d, probes)
+	// --pure-sleigh: the question here is what the *specification* cannot
+	// decode. Asking the extended decoder would make this command's own
+	// previous output look like specification coverage.
+	spec, err := runClassify(pi32d, true, probes)
 	if err != nil {
 		return nil, fmt.Errorf("pi32d --classify: %w", err)
 	}
 
-	// A halfword-0 value is a candidate only if the specification decodes it
-	// under *no* filler. One that the specification handles for some fillers
-	// and not others is a partially-covered opcode, and adding a form for it
-	// would overlap the specification's own -- a conflict this command does
-	// not resolve.
-	specEver := map[uint16]bool{}
-	for i := range probes {
-		if spec[i].valid() {
-			specEver[keys[i].hw0] = true
-		}
-	}
-
-	seen := map[uint16]bool{}
+	// A probe is a candidate when the oracle decodes it and the specification
+	// does not. That includes partially-covered opcodes -- ones the
+	// specification handles for some halfword-1 values and not others -- which
+	// an earlier version of this skipped, on the grounds that a derived form
+	// would overlap the specification's own.
+	//
+	// It no longer needs skipping. The decoder consults derived forms only
+	// after every specification candidate has been rejected, so an overlap
+	// cannot change a listing the specification already produced; that is
+	// checked over the whole halfword-0 space against four fillers by
+	// `extensions_never_change_a_specification_decode`. Skipping them left
+	// 1490 opcodes uncovered, which is most of what remained.
+	//
+	// One candidate per (halfword 0, filler): the same opcode can need
+	// different forms for different halfword-1 values, which is exactly what
+	// partial coverage means.
+	type probeKey struct{ hw0, fill uint16 }
+	seen := map[probeKey]bool{}
 	var cands []derive.Candidate
 	for i := range probes {
-		hw0 := keys[i].hw0
-		if seen[hw0] || specEver[hw0] || !vendor[i].Valid {
+		k := probeKey{keys[i].hw0, keys[i].fill}
+		if seen[k] || spec[i].valid() || !vendor[i].Valid {
 			continue
 		}
-		seen[hw0] = true
+		seen[k] = true
 		cands = append(cands, derive.Candidate{
-			HW0: hw0, Fill: keys[i].fill, Len: vendor[i].Len, Text: vendor[i].Text,
+			HW0: k.hw0, Fill: k.fill, Len: vendor[i].Len, Text: vendor[i].Text,
 		})
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].HW0 < cands[j].HW0 })
@@ -190,11 +203,16 @@ func printDeriveReport(res derive.Result, probes int, elapsed time.Duration) {
 	// member counts. Summing over-counts: two forms split apart on a bit of
 	// halfword 1 cover the same halfword-0 values, and a form narrowed during
 	// derivation covers fewer than the cube it came from.
+	// Both sides of this ratio count *distinct halfword-0 values*. An earlier
+	// version divided by the candidate count, which is one per (halfword 0,
+	// filler) pair and so several times larger -- a ratio of opcodes to
+	// probes, which means nothing.
 	covered := res.Covered()
+	total := len(res.CandidateHW0)
 	fmt.Printf("==> %d forms attempted in %s, %d oracle probes\n\n",
 		len(res.Outcomes), elapsed.Round(time.Millisecond), probes)
 	fmt.Printf("    verified         %6d forms, covering %d of %d opcodes (%.1f%%)\n",
-		accepted, covered, res.Candidates, pct(covered, res.Candidates))
+		accepted, covered, total, pct(covered, total))
 	fmt.Printf("    not derivable    %6d forms\n", rejected)
 
 	if rejected == 0 {
@@ -244,6 +262,8 @@ func rejectionClass(msg string) string {
 		return "a free bit changes which instruction it is"
 	case contains(msg, "mask is too wide"):
 		return "the form covers encodings the oracle rejects"
+	case contains(msg, "is a different instruction from"):
+		return "two instructions share the cube and single-bit probing cannot split them"
 	case contains(msg, "renders as"):
 		return "operands are not the sum of their bits' weights"
 	case contains(msg, "but the oracle says") && contains(msg, "bytes"):
