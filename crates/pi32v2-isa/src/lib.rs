@@ -33,9 +33,9 @@ mod generated {
 
 pub use generated::{
     ATTACH, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, BUCKETS, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0,
-    EXT_CAND_IDS, EXT_CAND_SPANS, EXT_FORMS, ExtField, ExtForm, ExtKind, ExtSlot, Extra, ExtraCmp,
-    FORMS, FormDef, Guard, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND, SPEC_COMMIT,
-    SPEC_SOURCES, SpecSource, render,
+    EXT_CAND_IDS, EXT_CAND_SPANS, EXT_FORMS, ExtField, ExtForm, ExtKind, ExtSlot, ExtSlotKind,
+    Extra, ExtraCmp, FORMS, FormDef, Guard, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND,
+    SPEC_COMMIT, SPEC_SOURCES, SpecSource, render,
 };
 
 pub mod ext;

@@ -945,7 +945,7 @@ fn sanitize(name: &str) -> String {
 
 #[derive(Debug)]
 struct ExtSlotDef {
-    reg: bool,
+    kind: &'static str,
 }
 
 #[derive(Debug)]
@@ -1040,15 +1040,21 @@ fn parse_ext(text: &str) -> Result<Vec<ExtFormDef>, String> {
                 // The spelling is validated but not carried into the table:
                 // immediates render in this crate's canonical style, not the
                 // oracle's. It stays in the `.ext` file as provenance.
-                match it.next().ok_or_else(|| bad("slot without a spelling"))? {
-                    "hex" | "dec" | "r" => {}
+                let spelling = it.next().ok_or_else(|| bad("slot without a spelling"))?;
+                match spelling {
+                    "hex" | "dec" | "r" | "plain" | "rets" => {}
                     _ => return Err(bad("unknown slot spelling")),
                 }
                 f.slots.push(ExtSlotDef {
-                    reg: match kind {
-                        "reg" => true,
-                        "imm" => false,
-                        _ => return Err(bad("slot kind is neither reg nor imm")),
+                    kind: match (kind, spelling) {
+                        ("reg", _) => "Reg",
+                        ("imm", _) => "Imm",
+                        // A register list carries its `rets` prefix in the
+                        // spelling, because halfword 0 selects it and the
+                        // form's mask pins halfword 0.
+                        ("list", "rets") => "ListRets",
+                        ("list", _) => "List",
+                        _ => return Err(bad("slot kind is not one of reg, imm or list")),
                     },
                 });
             }
@@ -1180,7 +1186,19 @@ fn emit_ext_forms(forms: &[ExtFormDef]) -> String {
          /// own spelling is kept in `extensions/derived.ext` as provenance, for\n\
          /// regenerating and re-checking the table, and deliberately not here.\n\
          #[derive(Clone, Copy, Debug)]\npub struct ExtSlot {\n    \
-         pub reg: bool,\n}\n\n",
+         pub kind: ExtSlotKind,\n}\n\n\
+         /// How a derived operand renders.\n\
+         #[derive(Clone, Copy, PartialEq, Eq, Debug)]\n\
+         pub enum ExtSlotKind {\n    \
+             /// A general register, `r<n>`.\n    \
+             Reg,\n    \
+             /// A plain integer.\n    \
+             Imm,\n    \
+             /// A 16-bit register bitmap, rendered as a brace-delimited list.\n    \
+             List,\n    \
+             /// The same, with the return-address register listed first.\n    \
+             ListRets,\n\
+         }\n\n",
     );
     s.push_str(
         "/// A derived form. Matches like a `FormDef` — `(hw[i] & masks[i]) ==\n\
@@ -1209,7 +1227,7 @@ fn emit_ext_forms(forms: &[ExtFormDef]) -> String {
         let slots: Vec<String> = f
             .slots
             .iter()
-            .map(|sl| format!("ExtSlot {{ reg: {} }}", sl.reg))
+            .map(|sl| format!("ExtSlot {{ kind: ExtSlotKind::{} }}", sl.kind))
             .collect();
         let fields: Vec<String> = f
             .fields

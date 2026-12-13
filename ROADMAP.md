@@ -436,8 +436,9 @@ opcodes came from.
 
 **The derived extension layer** (`pi32v2ctl derive`, unreleased). Knowing which
 6,249 opcodes the specification cannot decode invites reconstructing them, by
-probing the vendor assembler one encoding bit at a time. 3700 forms, agreement
-over the whole opcode space going **88.10% → 97.12%**. The discipline that makes
+probing the vendor assembler one encoding bit at a time. 3,671 forms, agreement
+over the whole opcode space going **88.10% → 97.18%** and the coverage gap to
+**zero** over that probe set. The discipline that makes
 it worth anything is that single-bit probing describes each bit in isolation,
 which is a complete description only if the bits are independent — so no form is
 accepted on the strength of its derivation. Each must reproduce the oracle's

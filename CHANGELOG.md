@@ -4,10 +4,13 @@
 
 ## Unreleased
 
-Closes most of the specification's coverage gap by deriving the missing
-instruction forms from the vendor assembler and verifying every one of them.
-Agreement with the vendor over the whole opcode space goes from **88.10% to
-97.12%**.
+Closes the specification's coverage gap by deriving the missing instruction
+forms from the vendor assembler and verifying every one of them. Agreement with
+the vendor over the whole opcode space goes from **88.10% to 97.18%**, and the
+gap itself from 35,703 probes across 6,249 opcodes to **zero**: over this probe
+set there is no encoding the vendor decodes and `pi32d` does not. What remains
+is the specification's own width disagreements and over-matches, which no
+derived form can reach.
 
 ### Added
 
@@ -19,8 +22,21 @@ Agreement with the vendor over the whole opcode space goes from **88.10% to
   pi32v2 does not always lay an operand out contiguously — the rotate count in
   `r_r <>= n` is six bits split across halfword 1 bits 0..3 and 8..9.
 
-  3700 forms, at least one for every one of the 6,251 opcodes the
-  specification cannot fully decode.
+  3,671 forms, covering every one of the 6,251 opcodes the specification cannot
+  fully decode and every one of the 120,222 (halfword 0, filler) probes it
+  fails.
+
+- **A register-list operand model.** `{r15, r13, r5-r0} = [r0++]` holds a
+  16-bit bitmap, one bit per register, printed in descending order with runs of
+  three or more collapsed into a range and `rets` and friends named rather than
+  numbered. This model fails differently from the others: a bitmap derives and
+  verifies perfectly well as a linear field with its halfword pinned as opcode
+  bits. It is simply one form per bitmap, and there are 65,536 of those.
+  Modelling the spelling rather than the value turns the `0xeb30`–`0xeb7f`
+  block from 65,536 forms into one. The renderer exists twice, in Go for
+  derivation and in Rust for decoding, and `reglist_test.go` pins it against 32
+  renderings read off the vendor assembler — including the run-length 2-vs-3
+  boundary, where the vendor switches from `r5, r4` to `r5-r3`.
 
 - **Nothing is accepted on the strength of the derivation.** Single-bit
   probing describes each bit in isolation, which is a complete description
@@ -58,6 +74,37 @@ Agreement with the vendor over the whole opcode space goes from **88.10% to
   deliberately: its percentages are a published baseline that has been quoted
   upstream, and widening the sample would silently move every one of them.
 
+- **One pass of derivation could not cover a rendering reachable from two
+  disjoint cubes.** A pass produces at most one form per (rendering, cube),
+  derived from one filler the oracle was seen to decode that cube under.
+  Derivation then narrows the form onto whichever cube of the selector field
+  that filler landed in, and every other filler rendering the same way is left
+  with no form at all.
+
+  The vector compares are the clear case: a four-bit condition in halfword 1
+  selects the operator, and the six values it has no name for all print `??` —
+  in two disjoint groups, 4..7 and 14..15. Deriving from condition 15 fixes the
+  bits separating {6,7,14,15} from the named operators around them, and
+  conditions 4 and 5 then match nothing. 8,192 of `0xe538`'s 65,536 halfword-1
+  values, exactly one eighth, had no form.
+
+  `derive` now iterates: after each pass it re-derives from the probes the
+  accepted forms miss, from a base inside the part that was left out. Probes
+  whose opcode has no form at all are excluded, since re-deriving those would
+  reject them again for the same reason. Four passes settle the whole space.
+  This also picked up `iff (rX != rY)`, which the previous entry recorded as
+  the one form in the space that was not derivable: a second pass starting from
+  a different filler splits the shared cube that the first could not.
+
+- **`derive` reported only the flattering one of its two coverage figures.** It
+  printed opcodes covered — an opcode counts once any form matches its
+  halfword 0 — and so read **6,251 of 6,251 (100.0%)** while 127 opcodes still
+  had gap probes, because a form narrowed during derivation covers its opcode
+  without covering every encoding of it. The probe figure is now printed beside
+  it, in both the run summary and the `derived.ext` header, with a note on
+  which is the stricter. This is the third member of a family of bugs in this
+  release, all of them a count compared against the wrong denominator.
+
 - **Two places called a probe count an opcode count.** `Result.Candidates` is
   one per (halfword 0, filler) pair, and both its doc comment and the
   `derived.ext` header described it as halfword-0 values — so the header
@@ -71,27 +118,41 @@ Over all 65,536 halfword-0 values against six halfword-1 fillers:
 
 | | specification alone | pi32d as shipped |
 | --- | ---: | ---: |
-| agree | 346,414 (88.10%) | 381,891 (97.12%) |
+| agree | 346,414 (88.10%) | 382,117 (97.18%) |
 | width disagree | 96 / 16 opcodes | 96 / 16 opcodes |
-| gap | 35,703 / 6,249 opcodes | **226 / 127 opcodes** |
+| gap | 35,703 / 6,249 opcodes | **0 / 0 opcodes** |
 | over-match | 11,003 / 2,000 opcodes | 11,003 / 2,000 opcodes |
 
 The width disagreements and over-matches are untouched, necessarily: in both
 the specification *has* a form and decodes, just wrongly, so a derived form is
-never reached. Only the gap is a gap.
+never reached. Only the gap was ever a gap.
 
-Exactly one form in the whole space is not derivable: a mask covering two
-different instructions, `iff (r10 != r10)` and the bit-test form, which probing
-from a single base cannot separate.
+Read the probe figure, not the opcode one. `derive` prints both:
 
-Note the two denominators. `derive` reports 6,251 of 6,251 opcodes covered
-while the table still shows 127 opcodes with a gap, because the first counts
-halfword-0 values and the second counts (halfword 0, halfword 1) probes. An
-opcode is a dozen renderings when its addressing modes live in halfword 1, and
-one derived form need only cover one of them to make the opcode "covered".
-`gaps -deep 0x<hw0>` is the measurement that settles a block, and under it the
-double-word load/store block is now clean: 0 gap probes of 65,536 for each of
-`0xec58`, `0xec59`, `0xec5c` and `0xec5e`.
+```
+verified           3707 forms, covering 6251 of 6251 opcodes (100.0%)
+                         and 120222 of 120222 probes (100.0%), in 4 pass(es)
+```
+
+An opcode counts as covered once any form matches its halfword 0; a probe
+counts only if the exact encoding the oracle was seen to decode would be
+decoded. The first read 100% for a while before the second did.
+
+`gaps -deep 0x<hw0>` sweeps all 65,536 halfword-1 values for one opcode and is
+the only measurement here that settles a block exhaustively rather than by
+sample. Zero gap probes, of 65,536, for every block that needed new machinery
+this release:
+
+| opcode | what it is |
+| --- | --- |
+| `0xec58` `0xec59` `0xec5c` `0xec5e` | double-word load/store, found by the wider filler sweep |
+| `0xe538` | vector compare, the disjoint `??` condition cubes |
+| `0xea10` | `iff`, the shared cube a second pass splits |
+| `0xeb10` `0xe8d1` | register lists, one form per instruction instead of 65,536 |
+
+More forms were attempted (3,707 verified) than are written (3,671): once the
+bitmap halfword is free, every candidate for one list instruction derives the
+identical form, so the table is deduplicated on everything but the evidence.
 
 ### Found upstream
 

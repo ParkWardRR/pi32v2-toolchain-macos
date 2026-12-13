@@ -215,6 +215,13 @@ func printDeriveReport(res derive.Result, probes int, elapsed time.Duration) {
 		len(res.Outcomes), elapsed.Round(time.Millisecond), probes)
 	fmt.Printf("    verified         %6d forms, covering %d of %d opcodes (%.1f%%)\n",
 		accepted, covered, total, pct(covered, total))
+	// Per probe as well as per opcode, because the two can disagree and the
+	// opcode figure is the flattering one: a form narrowed to one corner of its
+	// cube still counts its opcode as covered while leaving most of the
+	// encodings the oracle decodes it under with no form at all.
+	cp, tp := res.CoveredProbes(), len(res.Probes)
+	fmt.Printf("                     %6s  and %d of %d probes (%.1f%%), in %d pass(es)\n",
+		"", cp, tp, pct(cp, tp), res.Passes)
 	fmt.Printf("    not derivable    %6d forms\n", rejected)
 
 	if rejected == 0 {
@@ -249,6 +256,15 @@ func printDeriveReport(res derive.Result, probes int, elapsed time.Duration) {
 		ex := example[e.reason]
 		fmt.Printf("    %5d  %s\n", e.n, e.reason)
 		fmt.Printf("           e.g. %dB %-30s  %s\n", ex.Len, ex.Template, ex.Example)
+	}
+	// A rejection is one attempt that failed, not one instruction left out.
+	// When a later pass derives the same instruction from a filler the first
+	// attempt did not reach, the rejection stays in the record — the attempt
+	// did happen — while the coverage above is complete. Saying so is cheaper
+	// than letting a reader conclude these are still missing.
+	if cp == tp && tp > 0 {
+		fmt.Printf("\n    Every probe is nonetheless covered: each rejection above was an\n")
+		fmt.Printf("    attempt from one filler that a later pass derived from another.\n")
 	}
 }
 

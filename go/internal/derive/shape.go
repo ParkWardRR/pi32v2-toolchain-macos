@@ -42,8 +42,11 @@ type Slot struct {
 	// and render differently.
 	Kind SlotKind
 	// Num is the numeric value: the register number for a register, the
-	// immediate's value for a number.
+	// immediate's value for a number, the bitmap for a register list.
 	Num int64
+	// Rets is set on a [SlotList] whose rendering lists the return-address
+	// register ahead of the bitmap. See [RenderRegList].
+	Rets bool
 	// Start and End bound the operand within the rendered text.
 	Start, End int
 }
@@ -56,13 +59,21 @@ const (
 	SlotReg SlotKind = iota
 	// SlotNum is a plain integer, decimal or hex.
 	SlotNum
+	// SlotList is a 16-bit register bitmap rendered as a brace-delimited
+	// list. Unlike the other two it does not render as a single fixed-shape
+	// token: see [RenderRegList].
+	SlotList
 )
 
 func (k SlotKind) String() string {
-	if k == SlotReg {
+	switch k {
+	case SlotReg:
 		return "reg"
+	case SlotList:
+		return "list"
+	default:
+		return "imm"
 	}
-	return "imm"
 }
 
 // scanOperand finds the next operand at or after i, returning its bounds and
@@ -278,6 +289,8 @@ func (r Rendering) Render(vals []int64) string {
 // `0x-5`, so it is handled rather than left to produce nonsense.
 func (s Slot) spell(v int64) string {
 	switch {
+	case s.Kind == SlotList:
+		return RenderRegList(uint16(v), s.Rets)
 	case s.Kind == SlotReg:
 		return "r" + strconv.FormatInt(v, 10)
 	case strings.HasPrefix(s.Text, "0x"), strings.HasPrefix(s.Text, "0X"):

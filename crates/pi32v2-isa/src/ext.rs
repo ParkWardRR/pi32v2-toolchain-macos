@@ -10,7 +10,7 @@
 //! and p-code sections. A derived form has neither, only a template and a
 //! measured field layout, so it renders by interpretation here.
 
-use crate::{EXT_FORMS, ExtField, ExtForm, ExtKind, Sink};
+use crate::{EXT_FORMS, ExtField, ExtForm, ExtKind, ExtSlotKind, Sink};
 
 /// Compute one derived operand from an encoding.
 pub fn eval(f: &ExtField, hw: &[u16; 3]) -> i64 {
@@ -144,17 +144,75 @@ fn emit_slot(f: &ExtForm, n: usize, hw: &[u16; 3], out: &mut dyn Sink) {
     // is unreachable; rendering nothing beats panicking if it ever is not.
     let Some(v) = value else { return };
 
-    if slot.reg {
-        match REG_NAMES.get(v as usize) {
+    match slot.kind {
+        ExtSlotKind::Reg => match REG_NAMES.get(v as usize) {
             Some(name) if v >= 0 => out.reg(name),
             // A register number outside the architectural file. No derived
             // form produces one -- every register field measured is four bits
             // or fewer -- but printing the number beats printing nothing.
             _ => out.imm(v),
-        }
-    } else {
-        out.imm(v);
+        },
+        ExtSlotKind::Imm => out.imm(v),
+        ExtSlotKind::List => emit_reg_list(v as u16, false, out),
+        ExtSlotKind::ListRets => emit_reg_list(v as u16, true, out),
     }
+}
+
+/// Render a 16-bit register bitmap the way the vendor's disassembler does.
+///
+/// Registers descend; a run of **three or more** consecutive registers
+/// collapses to `rHigh-rLow`, while runs of one or two are listed
+/// individually; items are joined with ", " inside braces. Two is the tempting
+/// place to put that threshold and it is wrong -- `0xc000` renders
+/// `{r15, r14}` and `0xe000` renders `{r15-r13}`.
+///
+/// `rets` is the stack forms' return-address register, listed ahead of the
+/// bitmap. It has to be part of this rather than a literal in the template
+/// because the separator after it disappears when the bitmap is empty:
+/// `{rets}`, never `{rets, }`.
+///
+/// This mirrors `RenderRegList` in `go/internal/derive/reglist.go`, and the
+/// two are pinned to the same measured cases by tests on both sides. They have
+/// to agree exactly: the Go side is what the derivation verified these forms
+/// against, so a divergence here renders text that was never checked.
+fn emit_reg_list(bitmap: u16, rets: bool, out: &mut dyn Sink) {
+    out.lit("{");
+    let mut first = true;
+    let sep = |out: &mut dyn Sink, first: &mut bool| {
+        if *first {
+            *first = false;
+        } else {
+            out.lit(", ");
+        }
+    };
+    if rets {
+        sep(out, &mut first);
+        out.reg("rets");
+    }
+    let mut i: i32 = 15;
+    while i >= 0 {
+        if bitmap & (1 << i) == 0 {
+            i -= 1;
+            continue;
+        }
+        let mut j = i;
+        while j > 0 && bitmap & (1 << (j - 1)) != 0 {
+            j -= 1;
+        }
+        if i - j + 1 >= 3 {
+            sep(out, &mut first);
+            out.reg(REG_NAMES[i as usize]);
+            out.lit("-");
+            out.reg(REG_NAMES[j as usize]);
+        } else {
+            for k in (j..=i).rev() {
+                sep(out, &mut first);
+                out.reg(REG_NAMES[k as usize]);
+            }
+        }
+        i = j - 1;
+    }
+    out.lit("}");
 }
 
 /// Register names for derived operands.
@@ -271,9 +329,18 @@ mod tests {
     /// Every form in the table must render without panicking, for its own
     /// evidence encoding and for a few arbitrary ones. This is the cheap
     /// backstop against a template and a slot list that disagree.
+    ///
+    /// A brace in the output is only legitimate from two sources: a `{{`
+    /// escape in the template, or a list slot, which prints its own braces
+    /// around the register names. Anything else is a placeholder that the
+    /// renderer failed to substitute.
     #[test]
     fn every_form_renders() {
         for (id, f) in EXT_FORMS.iter().enumerate() {
+            let braces_expected = f.template.contains("}}")
+                || f.slots
+                    .iter()
+                    .any(|s| matches!(s.kind, ExtSlotKind::List | ExtSlotKind::ListRets));
             for fill in [0x0000u16, 0xffff, 0x5a5a] {
                 let hw = [
                     f.values[0] | (0x0f0f & !f.masks[0]),
@@ -283,7 +350,7 @@ mod tests {
                 let mut sink = TextSink::new();
                 render(id, &hw, &mut sink);
                 assert!(
-                    !sink.as_str().contains('}') || f.template.contains("}}"),
+                    !sink.as_str().contains('}') || braces_expected,
                     "form {id} left a placeholder: {:?}",
                     sink.as_str()
                 );

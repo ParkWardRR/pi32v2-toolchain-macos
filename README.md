@@ -177,7 +177,7 @@ A difference from `llvm-objdump` is not automatically a bug here. There are four
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for every one; `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for every one, and for every encoding of them the probe set reaches; `--pure-sleigh` reproduces Ghidra's silence exactly |
 | **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
 | **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
 
@@ -214,8 +214,8 @@ measurement puts the real number at 6,249 opcodes. Keeping the campaign's own
 numbers here rather than back-filling them is the point — it is the clearest
 available statement of how far a 3000-program fuzz campaign sees into a
 2³²-encoding space. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). A
-`pi32d` built with the derived extension layer no longer reports most of them
-as gaps at all.
+`pi32d` built with the derived extension layer no longer reports any of them
+as gaps.
 
 Across three independent seeds: **302,848 instructions compared, zero decoder
 disagreements.** Every residual difference is attributed upstream with
@@ -299,28 +299,37 @@ description of a form only if the bits are independent. They are not always,
 so **nothing is accepted on the strength of the derivation**: each form must
 reproduce the oracle's exact output on random encodings it was *not* derived
 from, with many bits set at once. A form that fails is absent rather than
-guessed. Three operand models survive that gate, and the two non-linear ones
+guessed. Four operand models survive that gate, and the three non-linear ones
 had to be found the hard way:
 
 - **expanded immediates** — a byte and four bits saying where to put it, which
   is where the `packedimm12` defect above came from;
 - **count fields** — a shift or rotate amount holding 1..2^w and spelling 2^w
   as zero, invisible to single-bit probing because the base has the field at
-  zero and zero is the special value.
+  zero and zero is the special value;
+- **register lists** — a 16-bit bitmap printed as `{r15, r13, r5-r0}`, one bit
+  per register, descending, with runs of three or more collapsed into a range.
+  This one fails differently from the others: it derives and verifies perfectly
+  well as a linear field with the bitmap halfword pinned as opcode bits. It is
+  simply one form per bitmap, and there are 65,536 of those. Modelling the
+  spelling instead of the value turns that into one form per instruction.
 
-Result: 3700 forms, one or more for every one of the 6,251 opcodes in the gap.
-Over the whole opcode space against six halfword-1 fillers, agreement with the
-vendor goes from **88.10% to 97.12%** and the coverage gap from 35,703 probes
-across 6,249 opcodes to **226 across 127**.
+Result: 3,671 forms. Over the whole opcode space against six halfword-1
+fillers, agreement with the vendor goes from **88.10% to 97.18%** and the
+coverage gap from 35,703 probes across 6,249 opcodes to **zero**. There is no
+encoding in that probe set the vendor decodes and `pi32d` does not.
 
-Those two denominators measure different things and
-[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#two-denominators-and-why-the-second-one-flatters)
-spells out which to trust: every opcode having *a* form is weaker than every
-encoding decoding, because an opcode's addressing modes live in halfword 1 and
-one derived form need only cover one of them. Exactly one form in the whole
-space is not derivable at all — a mask covering two different instructions,
-`iff (r10 != r10)` and the bit-test form, which probing from one base cannot
-separate.
+Getting the last of those took two things beyond a wider operand model.
+Derivation is **iterated**: one pass yields at most one form per (rendering,
+cube) and narrows it onto whichever filler it started from, so a rendering
+reachable from two disjoint values of a selector field — the vendor prints `??`
+for six unnamed condition codes in two separate groups — only gets a form for
+the first. Later passes re-derive from the probes the accepted forms miss.
+And the two coverage figures `derive` prints are not interchangeable:
+[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#two-denominators-and-why-one-of-them-flatters)
+spells out which to trust. Every opcode having *a* form is weaker than every
+encoding decoding, and for a while the first read 100% while 127 opcodes still
+had gaps.
 
 `derive` searches a wider set of halfword-1 fillers than `gaps` measures with,
 for a reason worth knowing if you extend it: group-7 blocks put their

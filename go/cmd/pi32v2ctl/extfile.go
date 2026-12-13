@@ -33,7 +33,7 @@ import (
 //	  value     <hw0> <hw1> <hw2>
 //	  spec      <specificity>
 //	  template  <text with {0}, {1}, ... for operands>
-//	  slot      <n> reg|imm <spelling>
+//	  slot      <n> reg|imm|list <spelling>
 //	  field     <slot> <base> <bit>:<weight> <bit>:<weight> ...
 //	  count     <slot> <full> <bit>:<weight> <bit>:<weight> ...
 //	  packed    <slot> packed12|notpacked12 <halfword>
@@ -46,9 +46,15 @@ import (
 // `field` so that a reader which does not know one of them fails loudly on an
 // unknown keyword instead of quietly decoding it as a linear field — which is
 // what a `field` line with no bits would have done.
+//
+// A `list` slot is the exception that proves the point: its bits are a plain
+// `field`, since the operand's *value* really is the sum of its weighted bits.
+// It is the spelling that differs — the value is a register bitmap, printed as
+// a brace-enclosed list with runs collapsed into ranges — so the distinction
+// lives on the `slot` line, where spelling is already decided.
 
 func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples int, seed int64) (int, error) {
-	forms := res.Accepted()
+	forms := dedupForms(res.Accepted())
 	// Most constrained first, matching the order the decoder wants and making
 	// the file stable between runs.
 	sort.Slice(forms, func(i, j int) bool {
@@ -81,10 +87,17 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 # spec absent   forms here cover opcodes %s has no production for
 # verified      %d random encodings per form, seed %d
 # opcodes       %d of %d halfword-0 values the specification cannot decode
-# probes        %d (halfword 0, filler) pairs it fails
+# probes        %d of %d (halfword 0, filler) pairs it fails, over %d pass(es)
+#
+# The two coverage lines measure different things and the probe one is the
+# stricter. An opcode counts as covered once any form matches its halfword 0;
+# a probe counts only if the exact encoding the oracle was seen to decode
+# would be decoded. A form narrowed during derivation can satisfy the first
+# and miss most of the second, so both are reported.
 #
 `, cfg.Release, toolchain.SpecCommit[:10], samples, seed,
-		res.Covered(), len(res.CandidateHW0), res.Candidates)
+		res.Covered(), len(res.CandidateHW0),
+		res.CoveredProbes(), res.Candidates, res.Passes)
 
 	for i, f := range forms {
 		fmt.Fprintf(&b, "\nform %d\n", i)
@@ -129,6 +142,56 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 	return len(forms), nil
 }
 
+// dedupForms drops forms that decode identically to one already kept.
+//
+// Before register lists this never fired: each candidate pinned a different
+// halfword 1, so two forms for the same opcode genuinely differed. A list form
+// leaves that halfword free, so every candidate for the same instruction — one
+// per filler the specification fails — derives the same form, and all of them
+// would otherwise be written out. They are harmless to the decoder, which
+// takes the first match, but they inflate the table and make the file's form
+// count meaningless as a measure of what is covered.
+//
+// The key is everything that affects a decode. `evidence` and `verified` are
+// excluded deliberately: they differ between identical forms derived from
+// different fillers, and they are provenance, not behaviour.
+func dedupForms(forms []*derive.Form) []*derive.Form {
+	seen := map[string]bool{}
+	out := forms[:0:0]
+	for _, f := range forms {
+		var k strings.Builder
+		fmt.Fprintf(&k, "%d|%v|%v|%s", f.Len, f.Mask, f.Value, f.Render.Template)
+		for _, s := range f.Render.Slots {
+			fmt.Fprintf(&k, "|s%s/%v", s.Kind, s.Rets)
+		}
+		// Fields in a map-derived order would make the key unstable, so sort.
+		keys := make([]string, 0, len(f.Fields))
+		for _, fl := range f.Fields {
+			var fk strings.Builder
+			fmt.Fprintf(&fk, "f%d/%d/%v/%d/%v", fl.Slot, fl.Base, fl.Packed, fl.PackedHW, fl.ZeroMeans)
+			for _, bit := range fl.Bits() {
+				fmt.Fprintf(&fk, ",%d:%d", bit, fl.Weights[bit])
+			}
+			keys = append(keys, fk.String())
+		}
+		sort.Strings(keys)
+		k.WriteString(strings.Join(keys, "|"))
+		cks := make([]string, 0, len(f.Constants))
+		for slot, v := range f.Constants {
+			cks = append(cks, fmt.Sprintf("c%d/%d", slot, v))
+		}
+		sort.Strings(cks)
+		k.WriteString(strings.Join(cks, "|"))
+
+		if seen[k.String()] {
+			continue
+		}
+		seen[k.String()] = true
+		out = append(out, f)
+	}
+	return out
+}
+
 // spellingOf records how llvm-mc printed this operand, so the Rust renderer
 // can reproduce it exactly: `dec` for a plain integer, `hex` for `0x` followed
 // by uppercase digits, `r` for a register, which carries its own prefix.
@@ -138,6 +201,15 @@ func writeExtFile(path string, res derive.Result, cfg toolchain.Config, samples 
 // literals with a letter digit, every one uppercase, and never a `0X` prefix.
 func spellingOf(s derive.Slot) string {
 	switch {
+	case s.Kind == derive.SlotList:
+		// A bitmap's spelling is the whole brace group, which is a function
+		// of the bitmap rather than a format choice. `rets` is the only thing
+		// the renderer needs told, since halfword 0 decides it and the mask
+		// has halfword 0 pinned.
+		if s.Rets {
+			return "rets"
+		}
+		return "plain"
 	case s.Kind == derive.SlotReg:
 		return "r"
 	case strings.HasPrefix(s.Text, "0x"), strings.HasPrefix(s.Text, "0X"):

@@ -39,6 +39,9 @@ type Outcome struct {
 	// ZeroMeans records that the form only verified once an operand was read
 	// as a count field whose zero means its full width.
 	ZeroMeans bool
+	// RegList records that an operand is a register bitmap, which lets one
+	// form stand in for the 65536 the linear model would have needed.
+	RegList bool
 	// Split is how many times the enclosing cube had to be divided before this
 	// form could be described at all.
 	Split int
@@ -59,6 +62,15 @@ type Result struct {
 	// CandidateHW0 is which ones, deduplicated, so coverage can be measured
 	// against the set that was actually asked about.
 	CandidateHW0 []uint16
+	// Probes is every candidate as given, kept so coverage can be measured per
+	// probe as well as per opcode. The two differ: a form narrowed during
+	// derivation can cover an opcode without covering every filler the oracle
+	// decodes it under. See [Result.CoveredProbes].
+	Probes []Candidate
+	// Passes is how many derivation rounds it took. More than one means some
+	// form was narrowed enough to leave its own probes uncovered, and those
+	// probes were re-derived from a base inside the part that was left out.
+	Passes int
 }
 
 // Accepted returns only the forms that verified.
@@ -97,6 +109,79 @@ func (r Result) Covered() int {
 	return n
 }
 
+// encoding is the probe a candidate stands for: its halfword 0, with the
+// filler it was observed under in whichever halfwords its length reaches.
+func (c Candidate) encoding() Encoding {
+	e := Encoding{c.HW0, 0, 0}
+	if c.Len > 2 {
+		e[1] = c.Fill
+	}
+	if c.Len > 4 {
+		e[2] = c.Fill
+	}
+	return e
+}
+
+// CoveredProbes counts the (halfword 0, filler) probes the accepted forms
+// account for.
+//
+// The stricter of the two coverage figures. [Result.Covered] asks whether an
+// opcode has any form at all; this asks whether the specific encoding the
+// oracle was observed to decode would be decoded. A form narrowed to one
+// corner of its cube passes the first and fails the second, which is the
+// shortfall this is here to make visible.
+func (r Result) CoveredProbes() int {
+	forms := r.Accepted()
+	n := 0
+	for _, c := range r.Probes {
+		e := c.encoding()
+		for _, f := range forms {
+			if f.Len == c.Len && f.Covers(e) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// uncoveredProbes returns the candidates no accepted form decodes, restricted
+// to opcodes that do have some form.
+//
+// The restriction is what separates "this form was narrowed and left part of
+// its own probe set behind" from "this instruction cannot be derived at all".
+// Only the first is worth another pass: the second would re-derive the same
+// cube from a different filler and reject it again for the same reason.
+func uncoveredProbes(cands []Candidate, forms []*Form) []Candidate {
+	var out []Candidate
+	for _, c := range cands {
+		e := c.encoding()
+		covered, opcodeKnown := false, false
+		for _, f := range forms {
+			if f.Len != c.Len {
+				continue
+			}
+			if c.HW0&f.Mask[0] == f.Value[0] {
+				opcodeKnown = true
+				if f.Covers(e) {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered && opcodeKnown {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// maxPasses bounds the re-derivation of uncovered probes. Each pass can only
+// run on probes left over by the last, so the set shrinks monotonically and the
+// loop terminates on its own; the bound is here so that a form which somehow
+// never covers its own base cannot spin.
+const maxPasses = 4
+
 // Run derives forms for a set of candidate opcodes.
 //
 // Candidates are grouped by how they render, each group is decomposed into
@@ -110,7 +195,7 @@ func (r Result) Covered() int {
 // error, because an unexplainable instruction is an expected outcome and a
 // broken oracle is not.
 func Run(o Oracle, cands []Candidate, samples int, rng *rand.Rand, log io.Writer) (Result, error) {
-	res := Result{Candidates: len(cands)}
+	res := Result{Candidates: len(cands), Probes: cands}
 	{
 		seen := map[uint16]bool{}
 		for _, c := range cands {
@@ -124,6 +209,50 @@ func Run(o Oracle, cands []Candidate, samples int, rng *rand.Rand, log io.Writer
 		})
 	}
 
+	// Derivation is iterated, not single-shot. One pass derives at most one
+	// form per (rendering, cube), from one filler the oracle was seen to decode
+	// that cube under. When derivation then narrows the form — because some of
+	// the filler's bits turned out to select the instruction rather than feed an
+	// operand — the other fillers that render the same way but fall outside the
+	// narrowed form are left with no form at all.
+	//
+	// That is not a rare corner. The vendor prints `??` for several disjoint
+	// values of a condition field, so `all(a ?? b)` is reachable from two
+	// separate cubes of it; whichever filler is tried first yields a form
+	// covering only its own cube. Re-deriving from a probe the accepted forms
+	// miss is what picks up the rest.
+	pending := cands
+	attempted := map[attemptKey]bool{}
+	for res.Passes = 1; res.Passes <= maxPasses; res.Passes++ {
+		n := len(res.Outcomes)
+		derivePass(o, pending, samples, rng, log, attempted, &res)
+		if len(res.Outcomes) == n {
+			break
+		}
+		pending = uncoveredProbes(pending, res.Accepted())
+		if len(pending) == 0 {
+			break
+		}
+		if log != nil {
+			fmt.Fprintf(log, "  ---- %d probes still uncovered, re-deriving\n", len(pending))
+		}
+	}
+	return res, nil
+}
+
+// attemptKey identifies a derivation already tried, so a later pass does not
+// repeat it. The base is part of the key: re-deriving the same cube from a
+// different filler is the entire point of a second pass.
+type attemptKey struct {
+	length      int
+	template    string
+	mask, value Encoding
+	base        Encoding
+}
+
+// derivePass derives forms for one round of candidates, appending outcomes to
+// res and recording what it tried in attempted.
+func derivePass(o Oracle, cands []Candidate, samples int, rng *rand.Rand, log io.Writer, attempted map[attemptKey]bool, res *Result) {
 	// Group by what the instruction *is*: its length and its rendered shape
 	// with operand values abstracted away.
 	type groupKey struct {
@@ -168,20 +297,27 @@ func Run(o Oracle, cands []Candidate, samples int, rng *rand.Rand, log io.Writer
 
 		for _, cube := range CoverCubes(hw0s) {
 			// The base encoding must be one the oracle decodes, so take an
-			// actual member with the filler it was observed under.
+			// actual member with the filler it was observed under. Prefer one
+			// this run has not already derived from, so a repeat pass starts
+			// somewhere new rather than reproducing the first pass's form.
 			base := Encoding{cube.Value, 0, 0}
 			for _, m := range members {
-				if cube.Contains(m.HW0) {
-					base = Encoding{m.HW0, 0, 0}
-					if k.length > 2 {
-						base[1] = m.Fill
-					}
-					if k.length > 4 {
-						base[2] = m.Fill
-					}
+				if !cube.Contains(m.HW0) {
+					continue
+				}
+				e := m.encoding()
+				base = e
+				if !attempted[attemptKey{k.length, k.template,
+					Encoding{cube.Mask, 0, 0}, Encoding{cube.Value, 0, 0}, e}] {
 					break
 				}
 			}
+			if attempted[attemptKey{k.length, k.template,
+				Encoding{cube.Mask, 0, 0}, Encoding{cube.Value, 0, 0}, base}] {
+				continue
+			}
+			attempted[attemptKey{k.length, k.template,
+				Encoding{cube.Mask, 0, 0}, Encoding{cube.Value, 0, 0}, base}] = true
 
 			// A worklist rather than a single attempt, because one cube can
 			// turn out to hold two instructions that render identically and
@@ -206,7 +342,6 @@ func Run(o Oracle, cands []Candidate, samples int, rng *rand.Rand, log io.Writer
 			}
 		}
 	}
-	return res, nil
 }
 
 // maxSplitDepth bounds the re-derivation above. Two rounds is enough for
@@ -255,6 +390,20 @@ func attempt(o Oracle, j job, length int, template string, samples int, rng *ran
 		out.Members = members(form)
 		return out, nil
 	}
+	// The register-list model goes first, because the failure it corrects is
+	// not a failed verification. A bitmap form derives and verifies perfectly
+	// well with its whole halfword pinned as opcode bits — it is simply one
+	// form per bitmap, and there are 65536 of those. See [TryRegList].
+	if baseText, ok := soleText(o, j.base); ok {
+		probe := &Form{Mask: j.mask, Value: j.value, Len: length,
+			Example: j.base, ExampleText: baseText}
+		if listed, _ := TryRegList(o, probe, baseText, samples, rng); listed != nil {
+			out.Form, out.RegList = listed, true
+			out.Members = members(listed)
+			return out, nil
+		}
+	}
+
 	fields, opcodeBits, ref := d.Fields, d.Opcode, d.Render
 	// Bits that turned out to belong to the opcode get fixed at the base's
 	// value. The form then covers only the encodings sharing them; the rest
@@ -381,6 +530,15 @@ func reprobe(o Oracle, ignored []int, bad Encoding, f *Form) []int {
 
 // members is how many halfword-0 values a form covers.
 func members(f *Form) int { return 1 << (16 - popcount(f.Mask[0])) }
+
+// soleText decodes one encoding and returns its rendering.
+func soleText(o Oracle, e Encoding) (string, bool) {
+	texts, _, ok, err := o.Decode([]Encoding{e})
+	if err != nil || len(texts) != 1 || !ok[0] {
+		return "", false
+	}
+	return texts[0], true
+}
 
 func slotValues(r Rendering) []int64 {
 	vals := make([]int64, len(r.Slots))
