@@ -10,7 +10,7 @@ reproducers. **Filed** — see the status table below.
 |---|---|
 | 1, 1b — `packedimm12` selectors and double complement | [PR #3](https://github.com/quarkslab/ghidra-jieli/pull/3), with the fix |
 | 2 — `0xff__` width over-match | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799) |
-| 3 — double-word displacement | fields identified; fixed in PR #1 already, so the remaining gap went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
+| 3 — double-word displacement | fields identified; fixed in PR #1 already, so the remaining ten unspecified renderings went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
 | 4 — coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not an issue — PR #1 closes 94% of it |
 | 5 — unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
 
@@ -273,27 +273,56 @@ signed boundary.
 
 ### What is still missing, in main *and* in PR #1
 
-Sweeping `ins0303` against `imm1617` shows the `0xc5` block is eight
-constructors, not one:
+The `0xc5` block is **fourteen** renderings, of which `main` has one and PR #1
+has four.
 
-| `ins0303` | `imm1617` | vendor | in PR #1 |
+A first pass at this said eight, with the register-indexed modes as a single
+load/store pair. That was wrong because it was probed with halfword 0's
+displacement bits clear, which collapses three distinct register-indexed modes
+into one row. Sweeping halfword 0's low nibble against `imm1617` instead shows
+two families that read that nibble differently.
+
+**Immediate**, `imm11s = (imm0002s << 8) | (imm2427 << 4) | (imm1819 << 2)`.
+Bit 3 selects post-increment; bits 0–2 are the displacement's high part.
+
+| hw0[3] | `imm1617` | rendering | `main` | PR #1 |
+|---|---|---|---|---|
+| 0 | 0 | `edregA = d[eregB + imm11s]` | ✅ wrong value | ✅ |
+| 0 | 1 | `d[eregB + imm11s] = edregA` | ❌ | ✅ |
+| 0 | 2 | `edregA = d[++eregB = imm11s]` | ❌ | ✅ |
+| 0 | 3 | `d[++eregB = imm11s] = edregA` | ❌ | ✅ |
+| 1 | 0 | `edregA = d[eregB++ = imm11s]` | over-matched | ❌ |
+| 1 | 1 | `d[eregB++ = imm11s] = edregA` | ❌ | ❌ |
+
+**Register-indexed**, `eregC` at hw1[11:8]. Here hw0 bits 0–2 are *not* a
+displacement: bit 0 must be 0, and bits 2:1 select `00` plain, `10` pre- and
+`11` post-increment, with `01` rejected. All eight are missing from both.
+
+| hw0[3:0] | `imm1617` | hw1[3] | rendering |
 |---|---|---|---|
-| 0 | 0 | `edregA = d[eregB + imm11s]` | ✅ |
-| 0 | 1 | `d[eregB + imm11s] = edregA` | ✅ |
-| 0 | 2 | `edregA = d[++eregB = imm11s]` | ✅ |
-| 0 | 3 | `d[++eregB = imm11s] = edregA` | ✅ |
-| 1 | 0 | `edregA = d[eregB++ = imm11s]` | ❌ |
-| 1 | 1 | `d[eregB++ = imm11s] = edregA` | ❌ |
-| 1 | 2 | `edregA = d[eregB + eregC]` | ❌ |
-| 1 | 3 | `d[eregB + eregC] = edregA` | ❌ |
+| `1000` | 2 | 0 | `edregA = d[eregB + eregC]` |
+| `1000` | 2 | 1 | `edregA = d[eregB + eregC<<3]` |
+| `1000` | 3 | 0 | `d[eregB + eregC] = edregA` |
+| `1000` | 3 | 1 | `d[eregB + eregC<<3] = edregA` |
+| `1100` | 2 | 0 | `edregA = d[++eregB = eregC]` |
+| `1100` | 3 | 0 | `d[++eregB = eregC] = edregA` |
+| `1110` | 2 | 0 | `edregA = d[eregB++ = eregC]` |
+| `1110` | 3 | 0 | `d[eregB++ = eregC] = edregA` |
 
-In the last two, `imm2427` is reused as `eregC` rather than as displacement bits.
-Remaining operand placement, measured: `eregB` at hw1 bits 4–7, `edregA` at
-hw1 bits 13–15 (pair `r(2n+1)_r(2n)`), hw1 bit 12 reserved — `51 ec 00 10` is
-rejected by the vendor.
+hw1 bit 3 scales the index by the access size (`<<3`) and is accepted only in
+the plain mode; `ec5c:010a` and `ec5e:010a` are both rejected. hw1 bit 2 must be
+0 throughout.
+
+`eregB` sits at hw1[7:4] and `edregA` at hw1[15:13] as the pair `r(2n+1)_r(2n)`
+in both families. hw1 bit 12 is **not** uniform: the immediate family rejects it
+(`51 ec 00 10`), the register-indexed family ignores it (`58 ec 22 11` and
+`58 ec 22 01` are identical). What it selects is unknown.
 
 Confirmed against the measurement: `main` has no form for any of
 `0xec50`–`0xec5f`; PR #1 closes `0xec50`–`0xec57` and leaves `0xec58`–`0xec5f`.
+All fourteen decode in `pi32d` from the derived extension layer, which is
+evidence for the encodings and operand placement but says nothing about p-code
+— which is why none of this is offered upstream as a patch.
 
 ---
 

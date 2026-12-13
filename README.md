@@ -63,7 +63,15 @@ Ghidra is **not required**. Neither is a network connection to build: the extrac
 ./pi32d --stats firmware.bin               # widths, coverage, mnemonics
 ./pi32v2ctl fuzz -n 500                    # differential-fuzz against llvm-objdump
 ./pi32v2ctl sweep                          # sweep the whole encoding space
+./pi32v2ctl gaps                           # what the specification does not know
 ./pi32v2ctl doctor                         # what is installed, and is it consistent
+```
+
+For the optional third opinion, install the SLEIGH module at the same pinned commit and pass `-with-ghidra`:
+
+```sh
+./pi32v2ctl setup -ghidra-module           # the module, hash-checked against our tables
+./pi32v2ctl verify -with-ghidra            # llvm-objdump vs pi32d vs Ghidra
 ```
 
 ## Architecture
@@ -143,16 +151,18 @@ It compiles a C file for pi32v2, strips `.text` to raw bytes, and hands **the sa
 
 Instruction widths run **2, 4 and 6 bytes in the same listing**, which is why boundary agreement is the property worth testing. A tool that guesses a width wrong doesn't produce one bad line; it produces a plausible and entirely fictional listing from that point on.
 
-### Three kinds of difference, kept apart
+### Four kinds of difference, kept apart
 
-A difference from `llvm-objdump` is not automatically a bug here. There are three cases, and conflating them would make the verdict worthless:
+A difference from `llvm-objdump` is not automatically a bug here. There are four cases, and conflating them would make the verdict worthless:
 
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes. `pi32d` now decodes all 6,251 from [derived forms](#the-derived-extension-layer); `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for every one; `--pure-sleigh` reproduces Ghidra's silence exactly |
 | **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
 | **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
+
+All four are measured against the pinned upstream commit. [An open upstream pull request](#findings-for-upstream) already closes most of the coverage gap, which is the first thing to know before reading those figures as outstanding work.
 
 The over-match case is the delicate one, because a registry of "differences that are not my fault" is exactly how a real bug gets reclassified as somebody else's problem. So an entry requires that **Ghidra** — a separate implementation of the same specification — produces byte-identical output to `pi32d`, with a reproducer committed under [`tests/corpus/`](tests/corpus/). The registry is never consulted when comparing `pi32d` against Ghidra, and tests cover every case it must refuse.
 
@@ -230,7 +240,18 @@ Metal is kept out of the Rust build — `clang` compiles the driver on demand �
 
 ## Findings for upstream
 
-Things this work turned up in the SLEIGH specification. All are upstream observations, not bugs in this repository; `pi32d` reproduces the specification faithfully in each case, which is the point.
+Things this work turned up in the SLEIGH specification. All are upstream observations, not bugs in this repository; `pi32d` reproduces the specification faithfully in each case, which is the point. **All five have been filed**, each with a reproducer and a measurement; the full write-ups, suggested patches and the evidence behind them are in [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
+
+| finding | filed as |
+|---|---|
+| `packedimm12` selectors, and `notpackedimm12`'s double complement | [PR #3](https://github.com/quarkslab/ghidra-jieli/pull/3), with the fix |
+| the `0xff__` width over-match | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799) |
+| double-word load/store displacements | fields identified; already fixed in PR #1, so the remaining gap went to [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5) |
+| the coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not a new issue — PR #1 closes 94% of it |
+| the unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
+
+> [!IMPORTANT]
+> **Measured against the open pull request, not only against `main`.** [PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and unmerged, and it more than doubles the form count — 326 to 838. Filing anything against `main` without saying so would be reporting work somebody has already done. Its branch was extracted into the same IR, `pi32d` rebuilt from it, and the same probe set re-run: agreement 88.10% → **91.74%**, coverage gap 6,249 → **357** opcodes, while width disagreements go 16 → **28** and the spec-decodes-vendor-rejects count rises. Of the five findings, one is untouched by it, one half-fixed, one already fixed, one 94% closed, and one partly fixed and partly worsened.
 
 | finding | detail |
 |---|---|
@@ -358,6 +379,8 @@ samples/instruction-variety.c arithmetic, shifts, compares, branches,
                               loads/stores, 64-bit multiply, lockset/lockclr
 docs/GOTCHAS.md               the things that cost an afternoon
 docs/SPEC-COVERAGE.md         how complete the specification is, measured
+docs/UPSTREAM-FINDINGS.md     the five findings as filed upstream, with
+                              reproducers, patches and the PR #1 comparison
 ROADMAP.md                    the analysis this rewrite came from
 NOTICE.md                     upstream attribution and licences
 ```
@@ -370,7 +393,7 @@ NOTICE.md                     upstream attribution and licences
 
 ```sh
 cargo test --release            # 130 tests
-(cd go && go test ./...)        # 101 tests
+(cd go && go test ./...)        # 103 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl fuzz -n 500         # differential fuzz
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU

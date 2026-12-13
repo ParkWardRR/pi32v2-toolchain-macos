@@ -8,13 +8,16 @@ before the code, and to stay honest about which parts of the plan are a real
 engineering win and which are decoration.
 
 > [!NOTE]
-> **Status: all nine phases are done.** This file is kept as written, in the
-> past tense of a plan rather than rewritten into a description of the result,
-> because the reasoning is the useful part — including §2.1's argument about
-> where Metal is and is not worth it, and §2.2's defence that the cross-check
-> still means something. Section 4 now carries the measured outcomes beside
-> the targets, including the two the plan got wrong. For what the code
-> actually does, read the [README](README.md).
+> **Status: all nine phases are done, and the work has since gone past them.**
+> This file is kept as written, in the past tense of a plan rather than
+> rewritten into a description of the result, because the reasoning is the
+> useful part — including §2.1's argument about where Metal is and is not worth
+> it, and §2.2's defence that the cross-check still means something. Section 4
+> now carries the measured outcomes beside the targets, including the two the
+> plan got wrong, and [§4's "Phases beyond the plan"](#phases-beyond-the-plan)
+> covers the three that came after: the coverage measurement, the derived
+> extension layer, and the findings filed upstream. For what the code actually
+> does, read the [README](README.md).
 
 ---
 
@@ -387,29 +390,66 @@ maintain for no caller. Not done, and not quietly dropped either.
 disagreement with llvm-objdump on an encoding the 36-instruction sample never
 reached would be a *finding*, reported with the bytes that triggered it rather
 than smoothed over. That is exactly what happened, and it needed a distinction
-the plan had not anticipated: a difference from the vendor is one of **three**
+the plan had not anticipated: a difference from the vendor is one of **four**
 things, not two —
 
-- a decoder disagreement (a bug here: three were found and fixed);
-- a specification coverage gap (the spec has no form; 58 distinct opcodes);
-- a specification over-match (the spec claims a shorter instruction than the
-  vendor; one, at halfword `0xff0c`).
+| | what fuzzing reached | what the exhaustive measurement found |
+|---|---|---|
+| decoder disagreement — a bug here | 3, all fixed | 0 remaining |
+| specification coverage gap — the spec has no form | 58 opcodes | **6,249 opcodes**, 35,703 probes |
+| specification over-match — the spec claims a shorter instruction | 1, at halfword `0xff0c` | **2,000 opcodes**, 11,003 encodings; 16 of them read a 6-byte branch as a 4-byte `or` |
+| specification wrong value — right form, wrong constant | not reached | `packedimm12`, two of its four selectors |
 
-Collapsing the last two into the first would have made the headline number
-look like 19 bugs. Collapsing them into "not our problem" without evidence
-would have been worse. Each over-match now requires Ghidra — an independent
+The right-hand column is the one to quote, and the gap between the columns is
+the point: the fuzz figures were only ever however far 3000 generated programs
+happened to see into a 2³²-encoding space. The fourth category did not exist in
+the plan at all — it turned up because the derivation in §"Phases beyond the
+plan" below could not make a linear field model fit, and reading the
+specification's own definition did not match the hardware either.
+
+Collapsing the last three into the first would have made the headline number
+look like a pile of bugs here. Collapsing them into "not our problem" without
+evidence would have been worse. Each one now requires Ghidra — an independent
 implementation of the same specification — to agree with `pi32d` byte for
-byte, with a committed reproducer.
+byte, with a committed reproducer. All five findings have since been filed
+upstream; see [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
 
 ### Phases beyond the plan
 
-The sweep (Phase 5) was scoped as a coverage map. It also answered a question
-the plan never asked: whether the specification determines every instruction
-width, or whether some widths depend on SLEIGH's tiebreak rule, or on nothing
-at all. Of 4.29 billion encodings, 1,966,080 are decided by the tiebreak and
-**zero** are undetermined. Finding that required separating "several forms
-match" from "several forms match and the rule does not decide", which is a
-distinction worth having.
+Three pieces of work came after the nine phases, each because the one before it
+raised a question it could not answer.
+
+**The sweep answered more than it was scoped for.** Phase 5 was a coverage map.
+It also settled whether the specification determines every instruction width, or
+whether some widths depend on SLEIGH's tiebreak rule, or on nothing at all. Of
+4.29 billion encodings, 1,966,080 are decided by the tiebreak and **zero** are
+undetermined. Finding that required separating "several forms match" from
+"several forms match and the rule does not decide", which is a distinction worth
+having.
+
+**Measuring the specification against the vendor** (`pi32v2ctl gaps`, v0.2.0).
+The sweep asks what the specification says; it cannot ask whether that is
+*right*. Submitting the opcode space itself to `llvm-mc` and comparing verdicts
+encoding by encoding can, and it is what replaced the fuzz figures in §4 with
+measured ones. This is where the 6,249-opcode gap and the 16 wrong-length
+opcodes came from.
+
+**The derived extension layer** (`pi32v2ctl derive`, unreleased). Knowing which
+6,249 opcodes the specification cannot decode invites reconstructing them, by
+probing the vendor assembler one encoding bit at a time. 3700 forms, agreement
+over the whole opcode space going **88.10% → 97.12%**. The discipline that makes
+it worth anything is that single-bit probing describes each bit in isolation,
+which is a complete description only if the bits are independent — so no form is
+accepted on the strength of its derivation. Each must reproduce the oracle's
+exact output on random encodings it was not derived from, and one that fails is
+absent rather than guessed. These forms are *not* the specification, so they live
+in a separate table behind `--pure-sleigh`, and a test over all 65,536 halfword-0
+values checks that they never change an answer the specification already has.
+
+The plan's instinct in §2.2 — that the cross-check's value is in the *axis* it
+measures, RE'd-by-Quarkslab against the vendor's own tools — is what all three
+rest on. None of them would mean anything if the vendor assembler were not
+standing in for documentation that does not exist.
 
 ---
 
@@ -453,6 +493,15 @@ commit *and* by per-file SHA-256, printable with `pi32d --sources`. That
 turned out to matter for a reason the plan did not foresee: the installed
 Ghidra module's revision could not be read reliably from git, so the hashes
 are what make the three-way comparison's premise checkable instead of assumed.
+
+That regeneration claim has since been exercised rather than asserted. Upstream
+[PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and more than
+doubles the form count, 326 → 838; extracting its branch into the same IR and
+rebuilding `pi32d` from it took no code changes, and re-running the probe set
+against it is what makes the findings in §4 reportable — a finding you cannot
+measure against the work already in flight is a finding you should not file.
+The spec moving is the expected case, not the risk; the risk was only ever
+tracking it by hand.
 
 **Metal was decorative at first, and measurably so.** The first kernel ran in
 1.75 s against 1.75 s for ten CPU threads — scoping it to the right workload
