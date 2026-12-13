@@ -4,7 +4,15 @@
 
 Defects in the [ghidra-jieli](https://github.com/quarkslab/ghidra-jieli) SLEIGH
 specification at commit `e1bd0707874b77b759401555d24839ad43af1267`, with
-reproducers. **Drafts — not filed.**
+reproducers. **Filed** — see the status table below.
+
+| finding | filed as |
+|---|---|
+| 1, 1b — `packedimm12` selectors and double complement | [PR #3](https://github.com/quarkslab/ghidra-jieli/pull/3), with the fix |
+| 2 — `0xff__` width over-match | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799) |
+| 3 — double-word displacement | not filed; wants a closer reading first |
+| 4 — coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not an issue — PR #1 closes 94% of it |
+| 5 — unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
 
 Each was found by comparing the specification's decode against the vendor's own
 assembler, `llvm-mc` from `pi32v2-23.1.7-3`, which is the closest thing to
@@ -116,6 +124,21 @@ packedimm12: res is imm1623 & imm2427=2
 
 `notpackedimm12` repeats both mistakes in its corresponding productions
 (line 337, and nothing for `imm2427=2`).
+
+**`pi32d` cannot test this patch.** `packedimm12` and `notpackedimm12` are
+hand-written in `crates/pi32v2-isa/src/sub.rs:44`, not generated from the IR, so
+editing the `.slaspec` changes which productions exist but not what `pi32d`
+renders. The patch was verified in real Ghidra instead, which does compile the
+spec: `support/sleigh -a <languages-dir>` rebuilds the `.sla`, and then
+`verify -bin … -with-ghidra` shows the before and after. With the patch applied
+Ghidra matches the vendor 8/8 across both subtables' four selectors, against 4/8
+before.
+
+Note for whenever the fix lands upstream: `sub.rs` transcribes the *current*,
+wrong behaviour on purpose, because `--pure-sleigh` has to reproduce the
+specification bug and all. It must be updated in step with the pinned commit,
+and `go/internal/derive/packed.go` — which already models the measured hardware
+behaviour rather than the spec's — then agrees with it.
 
 ### 1b. `notpackedimm12` complements twice
 
