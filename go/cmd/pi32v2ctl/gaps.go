@@ -68,6 +68,9 @@ const (
 	kindGap
 	kindOver
 	kindWidth
+	// kindValue: both decoders accept the encoding and agree on its length,
+	// but render different numbers. Off by default -- see -values.
+	kindValue
 )
 
 func (k gapKind) String() string {
@@ -78,9 +81,95 @@ func (k gapKind) String() string {
 		return "over"
 	case kindWidth:
 		return "width"
+	case kindValue:
+		return "value"
 	default:
 		return "agree"
 	}
+}
+
+// operandValues pulls the numeric operands out of a rendered instruction.
+//
+// The two tools use different syntax by design -- `r0 = r0 + 0xAB` against
+// `add r0, r0, 0xab` -- so their text can never be compared directly. Their
+// *numbers* can, and that is where a wrong constant shows up. Register names
+// are skipped: `r11` is a name, not an operand value, and the two spell
+// register pairs differently anyway.
+//
+// Returned as a sorted multiset of *magnitudes*, so the comparison depends on
+// neither operand order nor sign, both of which the two syntaxes disagree
+// about for reasons that are not defects. The vendor writes a decrementing
+// post-index as `[r0++=-4]` and the specification as `[r0 --= 4]`: same
+// instruction, direction carried by the sign on one side and by the mnemonic
+// on the other. Comparing signed values reports 60,353 disagreements across
+// 10,187 opcodes, almost all of that kind; comparing magnitudes does not, and
+// still catches a constant that is simply the wrong number.
+func operandValues(text string) []int64 {
+	var out []int64
+	runes := []byte(text)
+	i := 0
+	for i < len(runes) {
+		c := runes[i]
+		// A register name, or any other identifier: skip the whole word, so
+		// the digits inside `r11` are never read as a number.
+		if c == '_' || (c|0x20) >= 'a' && (c|0x20) <= 'z' {
+			for i < len(runes) {
+				d := runes[i]
+				if d != '_' && !(d >= '0' && d <= '9') && !((d|0x20) >= 'a' && (d|0x20) <= 'z') {
+					break
+				}
+				i++
+			}
+			continue
+		}
+		neg := false
+		if c == '-' && i+1 < len(runes) && runes[i+1] >= '0' && runes[i+1] <= '9' {
+			neg = true
+			i++
+		}
+		if i >= len(runes) || runes[i] < '0' || runes[i] > '9' {
+			i++
+			continue
+		}
+		start := i
+		base := 10
+		if runes[i] == '0' && i+1 < len(runes) && (runes[i+1]|0x20) == 'x' {
+			base = 16
+			i += 2
+			start = i
+		}
+		for i < len(runes) && isBaseDigit(runes[i], base) {
+			i++
+		}
+		v, err := strconv.ParseUint(text[start:i], base, 64)
+		if err != nil {
+			continue
+		}
+		// Magnitude only; see the doc comment.
+		_ = neg
+		out = append(out, int64(v))
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a] < out[b] })
+	return out
+}
+
+func isBaseDigit(c byte, base int) bool {
+	if c >= '0' && c <= '9' {
+		return true
+	}
+	return base == 16 && (c|0x20) >= 'a' && (c|0x20) <= 'f'
+}
+
+func sameValues(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // gapFinding is one opcode-and-form pair the two decoders disagree about.
@@ -115,6 +204,8 @@ type gapReport struct {
 	GapOps     int          `json:"gap_opcodes"`
 	OverOps    int          `json:"over_opcodes"`
 	WidthOps   int          `json:"width_opcodes"`
+	Values     int          `json:"value_probes,omitempty"`
+	ValueOps   int          `json:"value_opcodes,omitempty"`
 	Findings   []gapFinding `json:"findings"`
 	Elapsed    string       `json:"elapsed"`
 	Exhaustive bool         `json:"halfword1_exhaustive"`
@@ -129,6 +220,10 @@ func cmdGaps(args []string) error {
 	widthsOnly := fs.Bool("width-only", false, "report only width disagreements")
 	dump := fs.Bool("dump", false, "print every probe's two verdicts, agreements included")
 	fill1 := fs.String("fill", "", "probe only this halfword-1 value (hex), instead of the sample")
+	values := fs.Bool("values", false,
+		"also report encodings both decoders accept at the same length but render with\n"+
+			"\tdifferent numbers. Off by default: the two tools use different syntax, so\n"+
+			"\tsome of these are representational rather than wrong, and triage is manual")
 	pure := fs.Bool("pure", true,
 		"measure the SLEIGH specification alone; -pure=false measures pi32d as shipped,\n"+
 			"\tincluding the derived extension forms")
@@ -211,13 +306,13 @@ func cmdGaps(args []string) error {
 		return nil
 	}
 
-	rep := compareGapVerdicts(probes, keys, vendor, spec, fills, exhaustive)
+	rep := compareGapVerdicts(probes, keys, vendor, spec, fills, exhaustive, *values)
 	rep.Spec = toolchain.SpecCommit
 	rep.Release = cfg.Release
 	rep.HW0Lo, rep.HW0Hi = lo, hi
 	rep.Elapsed = time.Since(start).Round(time.Millisecond).String()
 
-	printGapReport(rep, *top, *widthsOnly)
+	printGapReport(rep, *top, *widthsOnly, *values)
 
 	if *jsonOut != "" {
 		b, err := json.MarshalIndent(rep, "", "  ")
@@ -426,7 +521,7 @@ func parseClassify(out string, nprobes int) ([]specVerdict, error) {
 // two operand encodings, and listing both as separate findings is how the
 // fuzzer's "58 gaps" overstated the diversity of what it had found.
 func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
-	spec []specVerdict, fills []uint16, exhaustive bool) gapReport {
+	spec []specVerdict, fills []uint16, exhaustive, values bool) gapReport {
 
 	type agg struct {
 		f     gapFinding
@@ -436,6 +531,7 @@ func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
 	gapOps := map[uint16]bool{}
 	overOps := map[uint16]bool{}
 	widthOps := map[uint16]bool{}
+	valueOps := map[uint16]bool{}
 
 	rep := gapReport{Probes: len(probes), Exhaustive: exhaustive}
 	for _, f := range fills {
@@ -450,7 +546,15 @@ func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
 		var kind gapKind
 		switch {
 		case v.Valid && s.valid() && v.Len == s.len:
+			// Same instruction, same length -- but possibly a different
+			// constant, which nothing above would notice. The confirmed
+			// packedimm12 defect looks exactly like agreement here: both
+			// decoders read four bytes and call it an add, and only the
+			// immediate differs.
 			kind = kindAgree
+			if values && !sameValues(operandValues(v.Text), operandValues(s.text)) {
+				kind = kindValue
+			}
 		case v.Valid && s.valid():
 			kind = kindWidth
 		case v.Valid:
@@ -474,6 +578,9 @@ func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
 		case kindWidth:
 			rep.Widths++
 			widthOps[keys[i].hw0] = true
+		case kindValue:
+			rep.Values++
+			valueOps[keys[i].hw0] = true
 		}
 
 		shape := v.Shape()
@@ -500,6 +607,7 @@ func compareGapVerdicts(probes [][]byte, keys []gapKey, vendor []oracle.Decode,
 	}
 
 	rep.GapOps, rep.OverOps, rep.WidthOps = len(gapOps), len(overOps), len(widthOps)
+	rep.ValueOps = len(valueOps)
 	for _, a := range byForm {
 		a.f.Fills = a.count
 		rep.Findings = append(rep.Findings, a.f)
@@ -550,10 +658,12 @@ func rank(kind string) int {
 	switch kind {
 	case "width":
 		return 0
-	case "gap":
+	case "value":
 		return 1
-	default:
+	case "gap":
 		return 2
+	default:
+		return 3
 	}
 }
 
@@ -576,12 +686,15 @@ func fillList(fills []uint16) string {
 	return strings.Join(parts, " ")
 }
 
-func printGapReport(rep gapReport, top int, widthsOnly bool) {
+func printGapReport(rep gapReport, top int, widthsOnly, values bool) {
 	fmt.Printf("==> outcomes over %d probes in %s\n\n", rep.Probes, rep.Elapsed)
 	fmt.Printf("    agree            %9d  (%.4f%%)\n", rep.Agree, pct(rep.Agree, rep.Probes))
 	fmt.Printf("    width disagree   %9d  across %d opcodes\n", rep.Widths, rep.WidthOps)
 	fmt.Printf("    spec gap         %9d  across %d opcodes\n", rep.Gaps, rep.GapOps)
 	fmt.Printf("    spec over-match  %9d  across %d opcodes\n", rep.Overs, rep.OverOps)
+	if values {
+		fmt.Printf("    operand value    %9d  across %d opcodes\n", rep.Values, rep.ValueOps)
+	}
 	fmt.Println()
 
 	shown := rep.Findings

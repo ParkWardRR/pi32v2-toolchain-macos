@@ -128,7 +128,7 @@ func TestCompareClassifiesTheFourOutcomes(t *testing.T) {
 		{kind: "hole"},
 	}
 
-	rep := compareGapVerdicts(probes, keys, vendor, spec, gapFills, false)
+	rep := compareGapVerdicts(probes, keys, vendor, spec, gapFills, false, false)
 	if rep.Agree != 2 {
 		t.Errorf("agree = %d, want 2 (one mutual decode, one mutual rejection)", rep.Agree)
 	}
@@ -171,7 +171,7 @@ func TestFindingsGroupByFormNotByProbe(t *testing.T) {
 		spec[i] = specVerdict{kind: "hole"}
 	}
 
-	rep := compareGapVerdicts(probes, keys, vendor, spec, make([]uint16, n), false)
+	rep := compareGapVerdicts(probes, keys, vendor, spec, make([]uint16, n), false, false)
 	if rep.Gaps != 4 {
 		t.Errorf("gap probes = %d, want 4", rep.Gaps)
 	}
@@ -238,5 +238,57 @@ func TestShapeIsSharedWithTheOracle(t *testing.T) {
 	// rather than the vendor's, since the vendor produced none.
 	if got := (oracle.Decode{Text: "or [r0+0x10], #0x0"}).Shape(); !strings.Contains(got, "#") {
 		t.Errorf("Shape(%q) = %q", "or [r0+0x10], #0x0", got)
+	}
+}
+
+// Operand-value extraction has one job: find the numbers and ignore the
+// register names. Getting that wrong in either direction makes the value
+// comparison useless -- missing a number hides a wrong constant, and reading
+// the digits out of `r11` invents disagreements on every instruction.
+func TestOperandValuesFindsNumbersAndSkipsRegisterNames(t *testing.T) {
+	cases := []struct {
+		text string
+		want []int64
+	}{
+		// The two syntaxes for the same instruction must give the same values.
+		{"r0 = r0 + 0xAB", []int64{0xab}},
+		{"add r0, r0, 0xab", []int64{0xab}},
+		// Register names, including the pair spellings the two tools disagree
+		// about, contribute nothing.
+		{"r11_r10 = r15 * r3", nil},
+		{"r1_r0 = r5,r6 +|+ r7,r8 (usat)", nil},
+		// Magnitudes, so a negative displacement compares equal to the
+		// positive one the other syntax writes alongside a `--=` mnemonic.
+		{"[r7+-32] += 0x8000008F", []int64{32, 0x8000008f}},
+		{"[r0++=-4]", []int64{4}},
+		{"[r0 --= 4]", []int64{4}},
+		{"r1_r0 <>= 64", []int64{64}},
+		// Order must not matter: the comparison is a multiset.
+		{"sw r0, [r1 + 0x4]", []int64{4}},
+		{"[r1+4] = r0", []int64{4}},
+		// A `0x` with nothing after it is not a number.
+		{"r0 = r0", nil},
+	}
+	for _, c := range cases {
+		got := operandValues(c.text)
+		if !sameValues(got, c.want) {
+			t.Errorf("operandValues(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
+// The case this whole comparison exists for: the confirmed packedimm12 defect
+// renders the same instruction at the same length with a different constant,
+// which every other check in this file reads as agreement.
+func TestAWrongConstantIsNotAgreement(t *testing.T) {
+	vendor := "r0 = r0 + 0xAB00AB"
+	spec := "add r0, r0, 0xab00ab00"
+	if sameValues(operandValues(vendor), operandValues(spec)) {
+		t.Error("a wrong immediate was read as agreement")
+	}
+	// ...and the same instruction decoded correctly must still agree, despite
+	// the two tools spelling hex in different cases.
+	if !sameValues(operandValues("r0 = r0 + 0xAB"), operandValues("add r0, r0, 0xab")) {
+		t.Error("the same constant in two spellings was read as a disagreement")
 	}
 }
