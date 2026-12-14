@@ -29,6 +29,7 @@
 
 pub mod cfg;
 pub mod class;
+pub mod container;
 pub mod diff;
 pub mod image;
 pub mod json;

@@ -8,7 +8,7 @@
 //! Every subcommand takes `--json`, because the point of a triage tool is to
 //! be driven by something else.
 
-use pi32v2_fw::{cfg, class::Class, diff, image::Image, json, loadaddr, mmio, strings};
+use pi32v2_fw::{cfg, class::Class, container, diff, image::Image, json, loadaddr, mmio, strings};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -28,6 +28,8 @@ usage:
                                and — with --trace — what a run did to them
   pi32fw diff <a> <b>          what changed between two images, matched by
                                function shape so a relink is not a rewrite
+  pi32fw unpack <image>        look for a record table naming the payloads
+                               inside, and with -o extract them
   pi32fw carve <image>         write each region out as its own file
   pi32fw dis <image>           disassemble one region, with symbols applied
 
@@ -74,6 +76,12 @@ base:
                                Zero lets a genuinely low-linked image be
                                found, at the cost of every small constant in
                                the region becoming a candidate.
+
+unpack:
+  -o <dir>                     extract the entries a reading describes. Without
+                               it, the readings are only reported.
+  --limit <bytes>              how far into the image to look for a table
+                               (default 0x10000)
 
 mmio:
   --map-file <file>            names for address ranges, `<addr> <len> <name>`
@@ -123,6 +131,7 @@ struct Opts {
     cmd_reg: Option<u32>,
     data_reg: Option<u32>,
     all: bool,
+    limit: Option<usize>,
     min_len: usize,
     refs: bool,
     encodings: Vec<strings::Encoding>,
@@ -170,6 +179,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "funcs" => cmd_funcs(&img, &o),
         "callgraph" => cmd_callgraph(&img, &o),
         "mmio" => cmd_mmio(&img, &o),
+        "unpack" => cmd_unpack(&img, &o),
         "carve" => cmd_carve(&img, &o),
         "dis" => cmd_dis(&img, &o),
         other => Err(format!("unknown command `{other}`; try --help")),
@@ -192,6 +202,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         cmd_reg: None,
         data_reg: None,
         all: false,
+        limit: None,
         min_len: strings::DEFAULT_MIN,
         refs: false,
         encodings: Vec::new(),
@@ -239,6 +250,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--cmd" => o.cmd_reg = Some(parse_u32(&next("--cmd")?)?),
             "--data" => o.data_reg = Some(parse_u32(&next("--data")?)?),
             "--all" => o.all = true,
+            "--limit" => {
+                o.limit = Some(
+                    parse_u32(&next("--limit")?).map_err(|e| format!("--limit: {e}"))? as usize,
+                )
+            }
             "--refs" => o.refs = true,
             "--ascii" => o.encodings.push(strings::Encoding::Ascii),
             "--utf16" => o.encodings.push(strings::Encoding::Utf16Le),
@@ -1059,6 +1075,107 @@ fn cmd_diff(o: &Opts) -> Result<(), String> {
                     println!("  {e:08x}");
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_unpack(img: &Image, o: &Opts) -> Result<(), String> {
+    let limit = o.limit.unwrap_or(container::DEFAULT_LIMIT);
+    let tables = container::find_tables(&img.bytes, limit);
+
+    if o.json {
+        let mut w = json::Writer::new();
+        w.begin_object();
+        w.array_field("tables");
+        for t in tables.iter().take(8) {
+            w.begin_object();
+            w.u64_field("at", t.at as u64);
+            w.u64_field("stride", t.stride as u64);
+            w.u64_field("name_field", t.name_field as u64);
+            w.u64_field("off_field", t.off_field as u64);
+            w.u64_field("len_field", t.len_field as u64);
+            w.array_field("entries");
+            for e in &t.entries {
+                w.begin_object();
+                w.str_field("name", &e.name);
+                w.u64_field("off", e.off as u64);
+                w.u64_field("len", e.len as u64);
+                w.end_object();
+            }
+            w.end_array();
+            w.end_object();
+        }
+        w.end_array();
+        w.end_object();
+        println!("{}", w.finish());
+        return Ok(());
+    }
+
+    if tables.is_empty() {
+        println!("no record table found in the first {limit:#x} bytes.");
+        println!();
+        println!("That is a result, not a failure: a container whose directory is");
+        println!("scrambled, compressed or big-endian looks like this, and so does one");
+        println!("whose records are not (name, offset, length). Try `pi32fw map` to see");
+        println!("what the bytes are, and `pi32fw carve` to cut the regions out by class.");
+        return Ok(());
+    }
+
+    for (i, t) in tables.iter().take(4).enumerate() {
+        println!(
+            "reading {}: {} records at {:#x}, stride {}, name@{} off@{} len@{}",
+            i + 1,
+            t.records(),
+            t.at,
+            t.stride,
+            t.name_field,
+            t.off_field,
+            t.len_field
+        );
+        println!("  {:>10} {:>10}  name", "off", "len");
+        for e in &t.entries {
+            println!("  {:>10x} {:>10x}  {}", e.off, e.len, e.name);
+        }
+        println!();
+    }
+    if tables.len() > 1 {
+        println!(
+            "{} readings in all; the first is the one that explains the most records.",
+            tables.len()
+        );
+        println!("Two readings of one table can differ only in where they think its");
+        println!("fields are and still describe identical entries.");
+    }
+
+    if let Some(dir) = &o.out_dir {
+        let t = &tables[0];
+        std::fs::create_dir_all(dir).map_err(|e| format!("creating {dir}: {e}"))?;
+        for e in &t.entries {
+            // The entry's own name, with every path separator and traversal
+            // stripped: these bytes came out of an untrusted image and must
+            // not be allowed to choose where they land.
+            let safe: String = e
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let safe = safe.trim_start_matches('.');
+            let path = format!(
+                "{dir}/{:08x}-{}",
+                e.off,
+                if safe.is_empty() { "entry" } else { safe }
+            );
+            let end = (e.off as usize + e.len as usize).min(img.len());
+            std::fs::write(&path, &img.bytes[e.off as usize..end])
+                .map_err(|x| format!("writing {path}: {x}"))?;
+            println!("wrote {path}");
         }
     }
     Ok(())

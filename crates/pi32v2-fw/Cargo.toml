@@ -15,5 +15,12 @@ authors.workspace = true
 # keeps `pi32fw` a single static binary with nothing to audit but this tree.
 [dependencies]
 pi32v2-dis = { workspace = true }
-pi32v2-emu = { workspace = true }
 pi32v2-isa = { workspace = true }
+
+# The emulator is a test dependency only. The library's own analysis is
+# static; what needs it is the end-to-end test in `mmio.rs`, which runs a
+# recovered routine to recover its bus protocol, and the function-recovery
+# tests, which score themselves against an ELF symbol table. `pi32fw` depends
+# on it directly for the same two reasons, which is where it belongs.
+[dev-dependencies]
+pi32v2-emu = { workspace = true }
