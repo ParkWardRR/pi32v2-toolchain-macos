@@ -326,6 +326,114 @@ pub static DEFECTS: &[Defect] = &[
                does not, so a prologue and epilogue pair rotates r4, r5 and \
                rets instead of restoring them. Finding 12b",
     },
+    Defect {
+        spec_src: "pi32v2_ins_arithops.sinc:90",
+        witness: "30 e1 d0 04",
+        spec_says: "add r0, r0, #0x4d0",
+        vendor_says: "r0 = r0 + -2864",
+        kind: "rows 0x10..=0x13 of this family are the four quarters of one \
+               signed fourteen-bit immediate, whose high two bits are \
+               halfword-0 bits 4..=5. The 0x12 row at line 99 splices them \
+               and is right; this row reaches for the stock `imm1627s` \
+               subtable instead, which sign-extends twelve bits and so drops \
+               the quarter it is in. Off by exactly +4096 on every immediate \
+               with bit 11 clear, which is half the row -- 524,288 of its \
+               1,048,576 encodings. `r - 716` in a generated program is what \
+               found it: clang emits it as `+ -2864` after folding a shift. \
+               Finding 13",
+    },
+    // The eight single-register shifts. The count field is biased -- it
+    // carries 1..=31 and spends its zero on 32, the one count it could not
+    // otherwise reach -- and all eight forms read it raw, so a full-width
+    // shift executes as an identity. One entry per form, because the sweep
+    // reports one per form; the defect is one line of `define`.
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:26",
+        witness: "03 a0",
+        spec_says: "lsl r3, r0, 0x0",
+        vendor_says: "r3 = r0 << 32",
+        kind: "the five-bit count in halfword-0 bits 8..=12 is biased: 1..=31 \
+               direct, and zero means 32. Read raw it shifts by nothing where \
+               the hardware shifts the register out entirely. 64 of group \
+               5's 2048 `lsl` encodings. Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:81",
+        witness: "83 a0",
+        spec_says: "lsr r3, r0, 0x0",
+        vendor_says: "r3 = r0 >> 32",
+        kind: "the same biased count as line 26, in the logical right shift. \
+               Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:132",
+        witness: "0b a0",
+        spec_says: "qasl r3, r0, 0x0",
+        vendor_says: "r3 = r0 <<< 32",
+        kind: "the same biased count as line 26, in the saturating left \
+               shift. Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:163",
+        witness: "8b a0",
+        spec_says: "qasr r3, r0, 0x0",
+        vendor_says: "r3 = r0 >>> 32",
+        kind: "the same biased count as line 26, in the arithmetic right \
+               shift -- where the answer is not zero but the sign bit \
+               replicated, so an identity is wrong in a second way. \
+               Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:50",
+        witness: "c0 e1 00 30",
+        spec_says: "lsl r3, r0, 0x0",
+        vendor_says: "r3 = r0 << 32",
+        kind: "the four-byte form's count, spliced as `(imm2425 << 4) | \
+               imm1619`, is the same biased field: `imm2425` only reaches \
+               {0,1} -- 2 and 3 are `pfetch` and `rep` -- so zero means 32 \
+               here too. 256 encodings per operator at each of 0xe1c0 and \
+               0xf1c0. Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:140",
+        witness: "c0 e1 40 34",
+        spec_says: "qasl r3, r4, 0x0",
+        vendor_says: "r3 = r4 <<< 32",
+        kind: "the same biased count as line 50, at `imm2627=1`. Finding 14a",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:89",
+        witness: "c0 e1 80 38",
+        spec_says: "lsl r3, r8, 0x0",
+        vendor_says: "r3 = r8 >> 32",
+        kind: "the same biased count as line 50, at `imm2627=2`. This \
+               constructor is also *named* `lsl` while its body is `>>`, so \
+               every encoding of this operator -- not only the zero count -- \
+               lists as a left shift. Finding 14a and 14b",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_shiftrot.sinc:179",
+        witness: "c0 e1 c0 3c",
+        spec_says: "qasl r3, r12, 0x0",
+        vendor_says: "r3 = r12 >>> 32",
+        kind: "the same biased count as line 50, at `imm2627=3`, and the same \
+               mis-naming as line 89: declared `qasl`, body `s>>`. \
+               Finding 14a and 14b",
+    },
+    Defect {
+        spec_src: "pi32v2_ins_logicops.sinc:272",
+        witness: "b0 e1 ed 30",
+        spec_says: "sextra r0, r3, 0x1, 0x1b",
+        vendor_says: "r0 = sextra(r3, p:1, l:27)",
+        kind: "the signed bitfield extract is its unsigned twin's body with \
+               one `sext` added, and that `sext` does nothing: its operand is \
+               already four bytes and so is the destination register, so the \
+               two constructors compile to the same p-code. The bit that \
+               needs extending is `len - 1` of the extracted field, which no \
+               width in the expression mentions. `clang -O1` lowers \
+               `((a * c) << 4) >> 5` to exactly this instruction, so the \
+               compiler's own lowering says it sign-extends. Finding 15",
+    },
 ];
 
 /// Whether the semantics below should run in place of a specification form's
@@ -345,6 +453,7 @@ pub fn exec(hw: &[u16; 3], next: u32, m: &mut dyn Machine) -> Option<Flow> {
     // the two that exist here rather than filtering once for all of them.
     match hw[0] >> 13 {
         0 => return stack_list(hw, m),
+        5 => return short_shift(hw, m),
         7 => {}
         _ => return None,
     }
@@ -355,6 +464,9 @@ pub fn exec(hw: &[u16; 3], next: u32, m: &mut dyn Machine) -> Option<Flow> {
         .or_else(|| rotate(hw, m))
         .or_else(|| stack_half_signed(hw, m))
         .or_else(|| movz_is_signed(hw, m))
+        .or_else(|| add_imm14_quarter(hw, m))
+        .or_else(|| long_shift(hw, m))
+        .or_else(|| signed_extract(hw, m))
         .or_else(|| carry_chain(hw, m))
         .or_else(|| pair_divide(hw, m))
         .or_else(|| pair_shift(hw, m))
@@ -1023,6 +1135,180 @@ fn movz_is_signed(hw: &[u16; 3], m: &mut dyn Machine) -> Option<Flow> {
     Some(Flow::Next)
 }
 
+/// `add regA, eregA, #imm` — `ins0411=0x13`, one quarter of a wider field.
+///
+/// Rows 0x10..=0x13 of this family are the four quarters of a single signed
+/// fourteen-bit immediate: the low twelve bits are halfword-1 bits 0..=11 and
+/// the high two are halfword-0 bits 4..=5, which is to say the low two bits of
+/// `ins0411` itself. Measured against `llvm-mc` with the field at 0x400:
+///
+/// ```text
+/// ins0411  bits 4..=5  vendor         specification
+///   0x10       00      +0x400         imm1627                   agrees
+///   0x11       01      +0x1400        imm1627 + 4096            agrees
+///   0x12       10      -0x1c00        spliced from imm0405      agrees
+///   0x13       11      -0xc00         imm1627s                  WRONG
+/// ```
+///
+/// Line 99 builds its quarter the general way, out of `imm1627 | imm0405<<12`,
+/// and is right. Line 90 reaches for the stock `imm1627s` subtable instead,
+/// which sign-extends twelve bits and so throws away the quarter the row is
+/// in. That is accidentally correct for the half of the row with bit 11 set --
+/// there `sext12(imm)` and `imm - 4096` are the same number -- and off by
+/// exactly +4096 for the other half.
+///
+/// The field is a quarter, not a sign: the correct value is `imm - 4096`, in
+/// the range -4096..=-1, and never positive. `llvm-mc` reads `30 e1 d0 04` as
+/// `r0 = r0 + -2864`; real Ghidra, like the specification, reads
+/// `add r0, r0, #0x4d0`. Finding 13.
+///
+/// The three other `imm1627s` uses in this specification -- the `+=` to memory
+/// at `arithops.sinc:128` and the two conditional-block rows -- were swept the
+/// same way and are genuinely twelve-bit signed, so the claim here is this one
+/// row.
+fn add_imm14_quarter(hw: &[u16; 3], m: &mut dyn Machine) -> Option<Flow> {
+    if (hw[0] >> 4) & 0xff != 0x13 {
+        return None;
+    }
+    let imm = ((hw[1] & 0xfff) as u32).wrapping_sub(4096);
+    let v = gpr_read(m, hw[1] >> 12) as u32;
+    gpr_write(m, hw[0], v.wrapping_add(imm) as u64);
+    Some(Flow::Next)
+}
+
+/// `sextra regA, eregA, pos, len` — `ins0411=0x1b` with `imm1617=1`.
+///
+/// The signed bitfield extract. Its body is its unsigned twin's with one
+/// `sext` added:
+///
+/// ```text
+/// :uextra ...  { ... regA =      (eregA & smask) >> imm2327;  }
+/// :sextra ...  { ... regA = sext((eregA & smask) >> imm2327); }
+/// ```
+///
+/// and that `sext` does nothing. SLEIGH's `sext` extends to the size its
+/// context demands, and here the operand is already four bytes and the
+/// destination is a four-byte register — so the two constructors compile to
+/// the same p-code, and the signed extract returns its field zero-extended.
+/// What needs extending is bit `len - 1` of the *field*, which no width in the
+/// expression mentions.
+///
+/// Not an inference. `clang --target=pi32v2 -O1` lowers
+/// `((a * c) << 4) >> 5` — an arithmetic shift in C — to a single
+/// `sextra(r0, p:1, l:27)`, so the compiler's own choice of this instruction
+/// says it sign-extends. With `a = 1`, `c = -2` the host returns -1 and the
+/// specification's reading returns 0x07ffffff: every bit above the field is
+/// wrong whenever the field's top bit is set, which is half the inputs.
+/// Finding 15.
+///
+/// ```text
+/// halfword 1   15..12  source
+///              11.. 7  pos
+///               6.. 2  len
+///               1.. 0  1 for `sextra`, 0 for `uextra`
+/// ```
+///
+/// A `len` of zero is left to the specification: the field is empty, there is
+/// no bit to extend from, and whether the hardware reads zero as zero or as
+/// the full width is not something any oracle here can answer.
+fn signed_extract(hw: &[u16; 3], m: &mut dyn Machine) -> Option<Flow> {
+    if hw[0] & 0xff0 != 0x1b0 || hw[1] & 3 != 1 {
+        return None;
+    }
+    let len = ((hw[1] >> 2) & 0x1f) as u32;
+    if len == 0 {
+        return None;
+    }
+    let pos = ((hw[1] >> 7) & 0x1f) as u32;
+    let v = gpr_read(m, hw[1] >> 12) as u32;
+    let field = (v >> pos) & (((1u64 << len) - 1) as u32);
+    let sh = 32 - len;
+    gpr_write(m, hw[0], ((((field << sh) as i32) >> sh) as u32) as u64);
+    Some(Flow::Next)
+}
+
+/// One single-register shift, by a count that has already been debiased.
+///
+/// `right` and `arith` are the two selector bits the encoding carries. A left
+/// shift has no arithmetic variant to distinguish — two's complement discards
+/// its high bits either way — so `arith` only reaches the right shifts.
+#[inline]
+fn shift_by(v: u32, count: u32, right: bool, arith: bool) -> u32 {
+    match (right, arith) {
+        (false, _) => v.checked_shl(count).unwrap_or(0),
+        (true, false) => v.checked_shr(count).unwrap_or(0),
+        (true, true) => match count {
+            0..=31 => ((v as i32) >> count) as u32,
+            _ => ((v as i32) >> 31) as u32,
+        },
+    }
+}
+
+/// The two-byte shifts — all of group 5 — with an encoded count of zero.
+///
+/// The five-bit count in halfword-0 bits 8..=12 is *biased*: it carries 1..=31
+/// directly and spends its zero on 32, the one count a five-bit field could
+/// not otherwise reach. The specification reads it raw, so every encoding with
+/// the field at zero shifts by nothing where the hardware shifts the register
+/// out entirely — an identity where the answer is 0.
+///
+/// ```text
+/// $ llvm-mc --disassemble --triple=pi32v2   # 13 a0
+/// r3 = r1 << 32
+/// $ pi32d                                   # and real Ghidra
+/// lsl r3, r1, 0x0
+/// ```
+///
+/// Group 5 is four forms and nothing else: halfword-0 bit 7 picks the
+/// direction and bit 3 the arithmetic variant, which between them cover all
+/// four of `lsl`/`lsr`/`qasl`/`qasr`. So the affected set is exactly
+/// `0xa000..=0xa0ff` — 256 encodings, eight destinations by eight sources by
+/// four operators. Every other count in the group is read correctly, which is
+/// why only the zero row is claimed. Finding 14a.
+fn short_shift(hw: &[u16; 3], m: &mut dyn Machine) -> Option<Flow> {
+    if hw[0] >> 13 != 5 || (hw[0] >> 8) & 0x1f != 0 {
+        return None;
+    }
+    let v = gpr_read(m, (hw[0] >> 4) & 7) as u32;
+    let r = shift_by(v, 32, (hw[0] >> 7) & 1 == 1, (hw[0] >> 3) & 1 == 1);
+    gpr_write(m, hw[0] & 7, r as u64);
+    Some(Flow::Next)
+}
+
+/// The four-byte shift by an immediate — `ins0011=0x1c0` — with its count at
+/// zero.
+///
+/// The same biased field as [`short_shift`], assembled from two pieces:
+/// `imm6 = (imm2425 << 4) | imm1619`, halfword-1 bits 8..=9 and 0..=3. Only
+/// `imm2425` in {0,1} is a shift at all — 2 and 3 are `pfetch` and `rep` — so
+/// the field is the same 1..=31-plus-32 as the two-byte form rather than the
+/// six bits it is spliced out of.
+///
+/// ```text
+/// halfword 1   15..12  destination
+///              11..10  operator: 0 <<, 1 <<<, 2 >>, 3 >>>
+///               9.. 8  the count's high bit (2 and 3 are other instructions)
+///               7.. 4  source
+///               3.. 0  the count's low four bits
+/// ```
+///
+/// 1024 encodings at `0xe1c0` and the same 1024 at `0xf1c0`, halfword-0 bit 12
+/// being free. Finding 14a.
+fn long_shift(hw: &[u16; 3], m: &mut dyn Machine) -> Option<Flow> {
+    if hw[0] & 0xfff != 0x1c0 || hw[1] & 0x030f != 0 {
+        return None;
+    }
+    let (right, arith) = match (hw[1] >> 10) & 3 {
+        0 | 1 => (false, false),
+        2 => (true, false),
+        _ => (true, true),
+    };
+    let v = gpr_read(m, (hw[1] >> 4) & 0xf) as u32;
+    let r = shift_by(v, 32, right, arith);
+    gpr_write(m, hw[1] >> 12, r as u64);
+    Some(Flow::Next)
+}
+
 #[inline]
 fn gpr_read(m: &mut dyn Machine, n: u16) -> u64 {
     let (off, size) = ATTACH_LOC[GPR][(n & 0xf) as usize];
@@ -1373,6 +1659,50 @@ mod tests {
                 }
             }
         }
+        // All four quarters of the group-7 add-immediate's fourteen-bit
+        // field, with a destination register (r5) distinct from the sources
+        // `HW1` names. Only the top quarter is wrong, so the other three are
+        // here to hold `add_imm14_quarter` to the one row it claims.
+        for op in 0x10u16..=0x13 {
+            for &hw1 in HW1 {
+                out.push(([0xe000 | (op << 4) | 5, hw1, 0], 4));
+            }
+        }
+        // The single-register shifts, both widths, at the zero count and at
+        // non-zero ones. Group 5 is four forms and nothing else: halfword-0
+        // bit 7 picks the direction and bit 3 the arithmetic variant, so this
+        // loop is the whole group. Only the zero count is claimed, and the
+        // non-zero neighbours are here to say so.
+        for right in 0u16..2 {
+            for arith in 0u16..2 {
+                let sel = (right << 7) | (arith << 3);
+                for &(a, b) in &[(3u16, 1u16), (5, 2), (7, 0)] {
+                    let regs = (b << 4) | a;
+                    out.push(([0xa000 | sel | regs, 0, 0], 2)); // count 32
+                    out.push(([0xa100 | sel | regs, 0, 0], 2)); // count 1
+                    out.push(([0xb000 | sel | regs, 0, 0], 2)); // count 16
+                }
+            }
+        }
+        for op in 0u16..4 {
+            for count in [0x0000u16, 0x0001, 0x0100, 0x000f] {
+                let hw1 = 0x3010 | (op << 10) | count;
+                out.push(([0xe1c0, hw1, 0], 4));
+                out.push(([0xf1c0, hw1, 0], 4));
+            }
+        }
+        // Both bitfield extracts, over every position and length and both
+        // signednesses. The unsigned one is correct and must stay untouched;
+        // sweeping the whole field rather than the signed half is what holds
+        // `signed_extract` to the selector bit it tests.
+        for signed in 0u16..2 {
+            for pos in 0u16..32 {
+                for len in 0u16..32 {
+                    let hw1 = (3 << 12) | (pos << 7) | (len << 2) | signed;
+                    out.push(([0xe1b0, hw1, 0], 4));
+                }
+            }
+        }
         // `movz` and its `movl`/`movh` neighbours.
         for op in 0x00u16..=0x0f {
             for &hw1 in &[0x0000u16, 0x0001, 0x7fff, 0x8000, 0xffbb, 0xffff] {
@@ -1545,6 +1875,169 @@ mod tests {
         }
     }
 
+    /// The add-immediate is one fourteen-bit field, not four unrelated rows.
+    ///
+    /// Rows 0x10..=0x13 were swept against `llvm-mc` with the twelve-bit field
+    /// at 0x400, and the four answers are a single signed fourteen-bit number
+    /// whose high bits are the low two bits of `ins0411`. This pins both
+    /// halves of that claim: the arithmetic, and the fact that only the top
+    /// quarter needs the override -- a handler that widened to the whole
+    /// family would silently re-break the three rows the specification gets
+    /// right.
+    #[test]
+    fn the_add_immediate_is_one_fourteen_bit_field() {
+        // (ins0411, twelve-bit field, what `llvm-mc` prints), measured.
+        let measured: &[(u16, u16, i32)] = &[
+            (0x10, 0x0400, 1024),
+            (0x11, 0x0400, 5120),
+            (0x12, 0x0400, -7168),
+            (0x13, 0x0400, -3072),
+            (0x13, 0x0000, -4096),
+            (0x13, 0x0001, -4095),
+            (0x13, 0x07ff, -2049),
+            (0x13, 0x0800, -2048),
+            (0x13, 0x0fff, -1),
+            (0x13, 0x04d0, -2864),
+        ];
+        for &(op, field, want) in measured {
+            let raw = (((op & 3) as i32) << 12) | field as i32;
+            assert_eq!(
+                (raw << 18) >> 18,
+                want,
+                "ins0411={op:#x} field={field:#x} is not the same field"
+            );
+            let hw = [0xe000 | (op << 4) | 5, field, 0];
+            let mut m = Bare::default();
+            m.regs.set_gpr(0, 100);
+            let claimed = exec(&hw, 0, &mut m).is_some();
+            assert_eq!(
+                claimed,
+                op == 0x13,
+                "ins0411={op:#x}: this module claims the wrong set of rows"
+            );
+            if claimed {
+                assert_eq!(
+                    m.regs.gpr(5),
+                    100i32.wrapping_add(want) as u32,
+                    "ins0411={op:#x} field={field:#x}"
+                );
+            }
+        }
+    }
+
+    /// A shift count of zero shifts by the whole width, in both widths.
+    ///
+    /// Measured from `llvm-mc`, which prints `r3 = r0 << 32` for `03 a0` and
+    /// `r3 = r0 << 1` for `03 a1`: the five-bit field carries 1..=31 and
+    /// spends its zero on the count it could not otherwise reach. What the
+    /// *result* of a full-width shift is cannot be measured — no oracle
+    /// executes pi32v2 and no compiler emits the encoding — so the three
+    /// answers below are the barrel-shifter reading the encoding implies, and
+    /// are inferred, exactly as the 64-bit pair shift's already are.
+    #[test]
+    fn a_shift_count_of_zero_shifts_by_the_whole_width() {
+        // (selector bits in halfword 0, source, expected destination)
+        let two_byte: &[(u16, u32, u32)] = &[
+            (0x000, 0x8000_0001, 0),           // lsl
+            (0x080, 0x8000_0001, 0),           // lsr
+            (0x008, 0x8000_0001, 0),           // qasl
+            (0x088, 0x8000_0001, 0xffff_ffff), // qasr, sign replicated
+            (0x088, 0x4000_0001, 0),           // qasr, positive
+        ];
+        for &(sel, src, want) in two_byte {
+            let mut m = Bare::default();
+            m.regs.set_gpr(0, src);
+            // regAl = 3, regBl = 0, count field zero.
+            assert!(exec(&[0xa000 | sel | 3, 0, 0], 0, &mut m).is_some());
+            assert_eq!(m.regs.gpr(3), want, "two-byte shift sel={sel:#05x}");
+            // The same operator one count up is the specification's.
+            let mut m = Bare::default();
+            assert!(exec(&[0xa100 | sel | 3, 0, 0], 0, &mut m).is_none());
+        }
+        // (imm2627, source register, expected destination)
+        let four_byte: &[(u16, u32, u32)] = &[
+            (0, 0x8000_0001, 0),           // <<
+            (1, 0x8000_0001, 0),           // <<<
+            (2, 0x8000_0001, 0),           // >>
+            (3, 0x8000_0001, 0xffff_ffff), // >>>
+            (3, 0x4000_0001, 0),
+        ];
+        for &(op, src, want) in four_byte {
+            for base in [0xe1c0u16, 0xf1c0] {
+                let mut m = Bare::default();
+                m.regs.set_gpr(1, src);
+                // destination r3, source r1, count field zero.
+                let hw1 = 0x3010 | (op << 10);
+                assert!(exec(&[base, hw1, 0], 0, &mut m).is_some());
+                assert_eq!(
+                    m.regs.gpr(3),
+                    want,
+                    "four-byte shift op={op} at {base:#06x}"
+                );
+                // Count 1 belongs to the specification.
+                let mut m = Bare::default();
+                assert!(exec(&[base, hw1 | 1, 0], 0, &mut m).is_none());
+            }
+        }
+    }
+
+    /// The signed extract sign-extends and its unsigned twin does not.
+    ///
+    /// The first row is the measured one: `clang -O1` compiles
+    /// `((a * c) << 4) >> 5` to `sextra(r0, p:1, l:27)`, and for `a = 1`,
+    /// `c = -2` the register holds `0xfffffffe` and the host returns -1.
+    #[test]
+    fn the_signed_extract_extends_from_the_fields_top_bit() {
+        // (pos, len, source, signed result, unsigned result)
+        let cases: &[(u16, u16, u32, u32, u32)] = &[
+            (1, 27, 0xffff_fffe, 0xffff_ffff, 0x07ff_ffff),
+            (0, 1, 1, 0xffff_ffff, 1),
+            (0, 1, 0, 0, 0),
+            (0, 8, 0x0000_0080, 0xffff_ff80, 0x80),
+            (0, 8, 0x0000_007f, 0x7f, 0x7f),
+            (8, 8, 0x0000_8000, 0xffff_ff80, 0x80),
+            (0, 31, 0x7fff_ffff, 0xffff_ffff, 0x7fff_ffff),
+            (0, 31, 0x3fff_ffff, 0x3fff_ffff, 0x3fff_ffff),
+        ];
+        for &(pos, len, src, signed, unsigned) in cases {
+            let hw1 = (3 << 12) | (pos << 7) | (len << 2);
+            // The signed form is this module's.
+            let mut m = Bare::default();
+            m.regs.set_gpr(3, src);
+            assert!(exec(&[0xe1b0, hw1 | 1, 0], 0, &mut m).is_some());
+            assert_eq!(
+                m.regs.gpr(0),
+                signed,
+                "sextra(p:{pos}, l:{len}) of {src:#010x}"
+            );
+            // The unsigned form is the specification's, and correct.
+            let mut m = Bare::default();
+            m.regs.set_gpr(3, src);
+            assert!(exec(&[0xe1b0, hw1, 0], 0, &mut m).is_none());
+            let flow =
+                pi32v2_isa::exec_form(form_of(&[0xe1b0, hw1, 0]), &[0xe1b0, hw1, 0], 0, 4, &mut m);
+            assert!(matches!(flow, Flow::Next));
+            assert_eq!(
+                m.regs.gpr(0),
+                unsigned,
+                "uextra(p:{pos}, l:{len}) of {src:#010x}"
+            );
+        }
+    }
+
+    /// The specification form id a given encoding decodes to.
+    fn form_of(hw: &[u16; 3]) -> u16 {
+        let mut bytes = [0u8; 6];
+        for (i, h) in hw.iter().enumerate() {
+            bytes[2 * i..2 * i + 2].copy_from_slice(&h.to_le_bytes());
+        }
+        let insn = pi32v2_dis::decode_pure(&bytes[..4], 0).expect("decodes");
+        match insn.form {
+            Some(pi32v2_dis::FormRef::Spec(id)) => id,
+            _ => panic!("not a specification form"),
+        }
+    }
+
     #[test]
     fn every_defect_names_a_real_specification_form() {
         for d in DEFECTS {
@@ -1709,11 +2202,31 @@ mod tests {
     }
 
     #[test]
-    fn a_group_other_than_seven_is_never_claimed() {
+    fn only_the_three_groups_with_defects_are_claimed() {
         let mut m = Bare::default();
-        for g in 0..7u16 {
-            assert!(exec(&[(g << 13) | 0x0e30, 0x0653, 0], 0, &mut m).is_none());
+        // Group 0 holds the register lists and group 5 the two-byte shifts;
+        // everything else here is group 7. Groups 1..=4 and 6 must be refused
+        // whatever the rest of the encoding says, so this sweeps every
+        // halfword-0 value of each rather than one sample -- the earlier
+        // version of this test probed a single pattern and passed for
+        // groups 0 and 5 by landing outside both claims, which is exactly the
+        // reassurance it was supposed to provide and did not.
+        for g in [1u16, 2, 3, 4, 6] {
+            for low in 0..0x2000u16 {
+                let hw = [(g << 13) | low, 0x0653, 0];
+                assert!(
+                    exec(&hw, 0, &mut m).is_none(),
+                    "group {g} claimed at {:#06x}",
+                    hw[0]
+                );
+            }
         }
+        // And within the two that are claimed, only the rows that need it:
+        // group 0 outside the five register-list rows, and group 5 at a
+        // non-zero shift count.
+        assert!(exec(&[0x0120, 0, 0], 0, &mut m).is_none());
+        assert!(exec(&[0xa103, 0, 0], 0, &mut m).is_none());
+        assert!(exec(&[0xa003, 0, 0], 0, &mut m).is_some());
     }
 
     // ────────────────────────── min and max ──────────────────────────────
