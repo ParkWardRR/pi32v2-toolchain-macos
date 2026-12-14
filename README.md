@@ -501,13 +501,21 @@ apart are the three entropy cannot separate.
 **Neither can "does it decode?"**, and this is worth measuring rather than
 asserting. Two-byte forms blanket this ISA's encoding space:
 
+```sh
+head -c 4096 /dev/urandom | pi32fw map - --window 4096
+head -c 4096 README.md    | pi32fw map - --window 4096
+```
+
 | fed to the decoder | recognised as instructions |
 |---|---|
 | 4 KiB of `/dev/urandom` | **82.9%** |
-| 4 KiB of ASCII English | **94.6%** |
-| real vendor-compiled code | 99.7% |
+| 4 KiB of NUL-separated log strings | **96.4%** |
+| 4 KiB of this README | **99.7%** |
+| real vendor-compiled code | **99.7%** |
 
-A region at 0.83 is not code; 0.95 tells you nothing. So `pi32fw` scores six
+English prose and real compiled code are **indistinguishable on this
+measurement to three significant figures**. A region at 0.83 is not code;
+anything above that tells you nothing at all. So `pi32fw` scores six
 measurements, five of them heuristics with a measurement behind each, and one
 of them a statistic with a null model.
 
@@ -706,7 +714,7 @@ NOTICE.md                     upstream attribution and licences
 ## Testing
 
 ```sh
-cargo test --release            # 349 tests
+cargo test --release            # 350 tests
 (cd go && go test ./...)        # 111 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl exec -n 150          # the emulator against the same C on this host

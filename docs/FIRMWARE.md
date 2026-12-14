@@ -38,17 +38,26 @@ scrambled region all sit in the same entropy band — and those three are
 exactly the things you most want to tell apart.
 
 **"Does it decode?" does not work either**, and this one is worth measuring
-rather than asserting. Two-byte forms blanket this ISA's encoding space, so
-almost everything decodes:
+rather than asserting. Two-byte forms blanket this ISA's encoding space, and a
+region of printable text is a region of bytes in the range the common
+load/store forms occupy, so almost everything decodes:
+
+```sh
+head -c 4096 /dev/urandom | pi32fw map - --window 4096
+head -c 4096 README.md    | pi32fw map - --window 4096
+```
 
 | fed to the decoder | instructions it recognises |
 |---|---|
 | 4 KiB of `/dev/urandom` | **82.9%** |
-| 4 KiB of ASCII English | **94.6%** |
-| real vendor-compiled code | 99.7% |
+| 4 KiB of NUL-separated log strings (the `text` fixture) | **96.4%** |
+| 4 KiB of this repository's README | **99.7%** |
+| real vendor-compiled code | **99.7%** |
 
-A region at 0.83 recognition is not code, but 0.95 tells you nothing.
-Recognition is nearly free on this architecture. It is not evidence.
+English prose and real compiled code score the same to three significant
+figures. A region at 0.83 recognition is not code; above that, recognition
+tells you nothing. It is nearly free on this architecture, and it is not
+evidence.
 
 ### What is evidence
 

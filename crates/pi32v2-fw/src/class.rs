@@ -8,12 +8,24 @@
 //! you most want to tell apart are exactly the three entropy cannot separate.
 //!
 //! You also cannot find it by asking "does this decode?". On this ISA almost
-//! everything decodes. Measured on 4 KiB of `/dev/urandom`, the decoder
-//! recognises **82.9%** of the instructions a linear sweep produces, and on
-//! 4 KiB of ASCII English it recognises **94.6%** — because two-byte forms
-//! blanket the encoding space, and a region of printable text is a region of
-//! bytes in the range the common load/store forms occupy. "It decodes" is
-//! nearly free. It is not evidence.
+//! everything decodes, because two-byte forms blanket the encoding space and
+//! a region of printable text is a region of bytes in the range the common
+//! load/store forms occupy. Measured, with `pi32fw map - --window 4096`:
+//!
+//! ```text
+//! 4 KiB of /dev/urandom                   recog 0.829
+//! 4 KiB of this repository's README       recog 0.997
+//! 4 KiB of the `text` fixture below       recog 0.964
+//! real vendor-compiled code               recog 0.997
+//! ```
+//!
+//! English prose and real compiled code are indistinguishable on this
+//! measurement to three significant figures. "It decodes" is nearly free. It
+//! is not evidence.
+//!
+//! (An earlier draft of this paragraph quoted 94.6% for ASCII English, from a
+//! sample that was not committed and could not be reproduced. The numbers
+//! above are reproducible from the command shown, which is the point.)
 //!
 //! ## What is actually evidence
 //!
@@ -37,8 +49,10 @@
 //!    have more constrained bits to satisfy.
 //! 4. **Boundary lift** — the one that is not a heuristic. See below.
 //! 5. **Mnemonic spread** — the normalised entropy of the mnemonic
-//!    histogram. ASCII text decodes to a handful of mnemonics over and over
-//!    (`lw` was 43% of one 4 KiB sample); code spreads out.
+//!    histogram. ASCII text decodes to a handful of mnemonics over and over:
+//!    `pi32d --stats` on 4 KiB of this repository's README reports twelve
+//!    distinct mnemonics, of which `lw` and `lh` alone are 66% of the stream.
+//!    Code spreads out.
 //! 6. **Target alignment** — the ISA aligns to two bytes, and seven of the
 //!    eight `jaddr` operands shift their displacement left by one, so they
 //!    cannot produce an odd address. `jaddr32` does not shift, so it can.
@@ -574,6 +588,30 @@ mod tests {
                 rs.boundary_lift
             );
         }
+    }
+
+    #[test]
+    fn recognition_does_not_separate_text_from_code() {
+        // The negative claim the module docs lead with, as an assertion
+        // rather than as a sentence. If a specification bump ever made
+        // recognition discriminating, this fails and the documentation that
+        // says it isn't would need rewriting -- which is the point.
+        let code = measure(&testdata::code_region(), testdata::CODE_BASE).recognition;
+        let text = measure(&testdata::text(4096), 0).recognition;
+
+        assert!(code > 0.95, "code recognition {code:.3}");
+        assert!(
+            text > 0.95,
+            "text recognition {text:.3}: if this has fallen, recognition has \
+             become discriminating and the docs overstate the problem"
+        );
+        // Within five points of each other, on a measurement whose whole
+        // job would be to tell them apart.
+        assert!(
+            (code - text).abs() < 0.05,
+            "code {code:.3} vs text {text:.3} -- these are supposed to be \
+             indistinguishable on this component"
+        );
     }
 
     #[test]

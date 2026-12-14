@@ -18,9 +18,11 @@ that one is not" — is exactly the claim a synthetic stand-in cannot test.
 
 Two negative results are load-bearing and are documented as findings rather
 than hidden as implementation details. **Entropy cannot find code on this
-architecture**, and neither can "does it decode": the decoder recognises
-**82.9%** of a linear sweep over `/dev/urandom` and **94.6%** over ASCII
-English, because two-byte forms blanket the encoding space. And **branch
+architecture**, and neither can "does it decode": two-byte forms blanket the
+encoding space, so the decoder recognises **82.9%** of a linear sweep over
+`/dev/urandom` and **99.7%** of one over this repository's README — the same
+figure, to three significant figures, that real vendor-compiled code scores.
+And **branch
 targets carry no information about the load address**, since every `jaddr`
 operand is pc-relative — there is a test named `branch_targets_are_no_help`
 that asserts it, because it is the first idea anyone has.
