@@ -2,6 +2,154 @@
 
 # Changelog
 
+## v0.4.0 — 2026-12-13
+
+**Adds a firmware layer.** The repository could compile pi32v2, disassemble it
+and run it. It could not answer the first question a real image asks, which is
+not about any instruction: sixteen megabytes arrive off a flash chip, and
+*where in them is the code?* `pi32fw` answers that one, and the five that
+follow it — what address the image was linked at, what the functions are, what
+hardware it talks to and how, what changed since the last dump, and what is
+inside the container.
+
+Everything in it is measured against a fixture compiled by the real vendor
+`pi32v2-clang`, because the central claim — "this region is compiled pi32v2 and
+that one is not" — is exactly the claim a synthetic stand-in cannot test.
+
+Two negative results are load-bearing and are documented as findings rather
+than hidden as implementation details. **Entropy cannot find code on this
+architecture**, and neither can "does it decode": the decoder recognises
+**82.9%** of a linear sweep over `/dev/urandom` and **94.6%** over ASCII
+English, because two-byte forms blanket the encoding space. And **branch
+targets carry no information about the load address**, since every `jaddr`
+operand is pc-relative — there is a test named `branch_targets_are_no_help`
+that asserts it, because it is the first idea anyone has.
+
+See [docs/FIRMWARE.md](docs/FIRMWARE.md) for the whole layer.
+
+### Added
+
+- **`pi32fw`, a firmware-image analyser**
+  ([`crates/pi32v2-fw`](crates/pi32v2-fw), [`crates/pi32v2-fw-cli`](crates/pi32v2-fw-cli))
+  — `info · base · map · strings · funcs · callgraph · mmio · diff · unpack ·
+  carve · dis`, each with `--json`. No runtime dependencies, like the rest of
+  the workspace; the JSON writer is hand-written.
+
+- **Region classification with a null model.** Six measurements — recognition,
+  parallel-marking rate, instruction-width mix, boundary lift, mnemonic spread
+  and branch-target alignment — of which five are heuristics with a measured
+  justification and one is a statistic.
+
+  **Boundary lift** is the statistic. Sweep a region and you have a set of
+  instruction boundaries; decode its branches and you have a set of targets. In
+  real code every in-region target lands *on* a boundary; in data the two sets
+  are unrelated. The naive hit rate does not work — when a sweep is almost all
+  two-byte instructions nearly every even address is a boundary, and garbage
+  scores 0.93 for arithmetic reasons — so it is divided by boundary *density*,
+  the hit rate random targets would achieve. The null model predicts 1.000 for
+  anything without real control flow. Measured: **1.408** for vendor-compiled
+  code, **0.998** for random bytes. The composite score separates code at
+  **0.964** from the best non-code region at **0.527**, which is where the
+  threshold has somewhere uncontroversial to sit.
+
+  Reproduce the whole table with
+  `cargo test -p pi32v2-fw -- --ignored --nocapture report`. It is printed by a
+  test, not typed into the documentation.
+
+- **Load-address recovery by pointer-table self-consistency.** A raw dump says
+  nothing about where it was linked, and until you know, every absolute pointer
+  in it reads as a wild value. Counting pointer-shaped constants does not work:
+  `.bss` pointers outnumber `.rodata` pointers, so the cluster centres on RAM
+  and *excludes* the true base — a test named
+  `the_immediate_method_alone_is_not_trusted_and_the_test_says_why` pins that
+  failure so the documentation cannot drift away from it.
+
+  What works: the relative offsets between string starts are known exactly from
+  the bytes, a pointer table holds their absolute addresses, and the gaps must
+  match. Indexing those gaps bidirectionally across non-adjacent pairs — the
+  linker reorders string literals, so a real table's first gap is frequently
+  negative and skips strings — proposes candidate bases, each verified by
+  counting how many words of the run land on a string start under it. Pins
+  `0x02000120` exactly on the fixture and `0x01ffd120` exactly on a 30 KB
+  synthetic image with the code at an arbitrary offset.
+
+- **Function recovery on stripped code.** Recursive descent from given entries,
+  ELF symbols (`--elf` takes names and entries only; the bytes analysed stay
+  the image's) or the call targets a linear prepass finds. On the fixture's 14
+  compiled symbols: **11 of 14 at exact addresses from the prepass alone**, 12
+  with `main` seeded, 14 with the symbol table. The two the walk never reaches
+  have no direct call to them anywhere in the region — one was inlined at its
+  only call site, the other is reached through `main`'s single indirect branch
+  — so the test asserts that property rather than a score.
+
+- **Device-protocol recovery, static then dynamic.** `pi32fw mmio` lists the
+  pages the code materialises constants pointing into and the image does not
+  contain. `pi32emu --trace-mmio` then prints every access a run makes to a
+  watched window, and `pi32fw mmio --trace` groups the trace into the
+  command/data sequences a bus driver emits.
+
+  The end-to-end test maps *every* candidate window, runs the fixture's panel
+  initialisation, derives the command and data registers from the write
+  histogram, and asserts the grouped result equals the fixture's `init_seq[]`
+  byte for byte — with no hardware present and no register map supplied. There
+  is no built-in register map and there will not be one, because every entry in
+  it would be a guess; `--map-file` takes yours.
+
+- **Image diffing that survives a relink** — functions matched by an FNV-1a
+  fingerprint over the `(mnemonic, length)` sequence, which is invariant under
+  relocation, so a moved function reports as *moved* rather than as a rewrite.
+  The interesting row is "same shape, different bytes": identical instruction
+  sequence, changed constants.
+
+- **Container-directory discovery by over-determination** — `pi32fw unpack`
+  searches record strides and field positions, and reports a reading only when
+  five independent constraints hold at once across at least three consecutive
+  records. Five constraints over three records is enough that a wrong reading
+  essentially cannot survive. It is not an unpacker for anybody's format and a
+  reading is not a parse; when the records are obfuscated it returns nothing,
+  which is the right answer. `-o` extracts, with entry names sanitised before
+  they become paths.
+
+- **A watch list in the emulator** ([`crates/pi32v2-emu`](crates/pi32v2-emu))
+  — `Emu::watch` and `Emu::watcher`, called on every data access with pc,
+  direction, address, width and value. `pi32emu --watch <addr>:<len>` and
+  `--trace-mmio` expose it; without `--watch`, the watched windows default to
+  the ones `--map` created, which is the useful default for a firmware routine
+  whose device window had to be mapped anyway.
+
+- **A firmware-shaped fixture** — [`samples/firmware-shaped.c`](samples/firmware-shaped.c)
+  (a bus driver, an init sequence, CRC, a string table, a dense switch, a
+  dither table, a ring buffer, a key/value lookup),
+  [`samples/build-testdata.sh`](samples/build-testdata.sh) which builds it with
+  the pinned vendor compiler, and the committed results under
+  `crates/pi32v2-fw/testdata/` with a `MANIFEST` recording compiler version,
+  flags, link base, sizes and SHA-256s.
+
+- **[`docs/FIRMWARE.md`](docs/FIRMWARE.md)** — the layer end to end, with every
+  number measured rather than quoted and every method that *doesn't* work named
+  alongside the test that pins its failure.
+
+### Known-wrong input
+
+Specification finding 16 — the halfword displacement family reading a store as
+a load in the signed rows — is documented and deliberately uncorrected, because
+fixing it needs the extension layer to be able to *replace* a specification
+form rather than only fill a gap. The vendor compiler never emits those
+encodings, so the compiled-C differentials stay green, but hand-written
+firmware may contain them. Until that is fixed, treat the direction of a
+halfword access in a `--trace-mmio` trace as unverified.
+
+### Honesty about what this is
+
+The classifier is a weighted score calibrated against one compiler at one
+optimisation level. It will be wrong on hand-written assembly, on a different
+compiler, and on anything that has been through a packer. What it is not is a
+guess: every threshold has a measurement behind it, every measurement is
+reproducible from the committed fixtures by a test in this repository, and the
+one case where the first draft asserted something the fixture then disproved —
+that compiled code never marks an instruction parallel; it marks 1.6% of them —
+is recorded in the module documentation next to the corrected claim.
+
 ## v0.3.1 — 2026-12-13
 
 **Four more specification defects, three of them fixed.** v0.3.0 shipped with

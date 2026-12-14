@@ -1,6 +1,6 @@
 # pi32v2-toolchain-macos
 
-**Compile, disassemble and *run* JieLi pi32v2 firmware natively on Apple Silicon — no VM, no Docker, no Wine, and no JVM.** Then prove the decoders agree instruction by instruction, and the emulator agrees with the hardware's own compiler call by call.
+**Compile, disassemble, *run* and *take apart* JieLi pi32v2 firmware natively on Apple Silicon — no VM, no Docker, no Wine, and no JVM.** Then prove the decoders agree instruction by instruction, and the emulator agrees with the hardware's own compiler call by call.
 
 [![License: BlueOak-1.0.0](https://img.shields.io/badge/license-BlueOak--1.0.0-blue.svg)](LICENSE.md)
 [![Platform](https://img.shields.io/badge/platform-macOS%20arm64-black?logo=apple&logoColor=white)](#supported-hosts)
@@ -12,6 +12,7 @@
 [![sweep](https://img.shields.io/badge/encoding%20space-4.29G%20swept%20exhaustively-brightgreen)](#the-exhaustive-sweep)
 [![emulator](https://img.shields.io/badge/emulator-semantics%20from%20the%20spec%27s%20own%20p--code-brightgreen)](#the-emulator)
 [![semantic differential](https://img.shields.io/badge/semantic%20differential-71.5k%20calls%20%C2%B7%200%20disagreements-brightgreen)](#the-semantic-differential)
+[![firmware](https://img.shields.io/badge/firmware%20triage-boundary%20lift%201.408%20vs%200.998%20null-brightgreen)](#working-on-an-image-you-werent-given-the-source-to)
 
 [![Rust](https://img.shields.io/badge/decoder-Rust%20%2B%20ARM%20NEON-orange?logo=rust&logoColor=white)](#architecture)
 [![Go](https://img.shields.io/badge/CLI-Go%20%C2%B7%20zero%20deps-00ADD8?logo=go&logoColor=white)](#architecture)
@@ -51,7 +52,7 @@ So this repository now reads it directly. A SLEIGH-subset parser extracts the sp
 git clone https://github.com/ParkWardRR/pi32v2-toolchain-macos
 cd pi32v2-toolchain-macos
 
-cargo build --release                      # builds pi32d
+cargo build --release                      # builds pi32d, pi32emu and pi32fw
 (cd go && go build -o ../pi32v2ctl ./cmd/pi32v2ctl)
 
 ./pi32v2ctl setup                          # fetch + checksum + install the compiler
@@ -64,6 +65,9 @@ Ghidra is **not required**. Neither is a network connection to build: the extrac
 ./pi32d firmware.bin                       # disassemble, with block structure
 ./pi32d --stats firmware.bin               # widths, coverage, mnemonics
 ./pi32emu a.elf --arg 7 --regs             # run it, and dump the registers
+./pi32fw info firmware.bin                 # what an image is made of, in one screen
+./pi32fw base firmware.bin                 # what address it was linked at
+./pi32fw funcs firmware.bin                # recover the functions off a stripped image
 ./pi32v2ctl fuzz -n 500                    # differential-fuzz against llvm-objdump
 ./pi32v2ctl exec -n 100                    # differential-run against this host
 ./pi32v2ctl sweep                          # sweep the whole encoding space
@@ -474,6 +478,152 @@ override claims through both readings and fails on any disagreement the list
 does not name, and the other fails on any entry whose witness no longer
 disagrees — so the list can be neither too short nor too long.
 
+## Working on an image you weren't given the source to
+
+A disassembler tells you what an instruction is. A firmware image asks a
+different set of questions first, and none of them are about one instruction.
+`pi32fw` answers those.
+
+```sh
+pi32fw info firmware.bin        # what the image is made of, in one screen
+pi32fw base firmware.bin        # what address it was linked at
+pi32fw funcs firmware.bin       # the functions, recovered by walking
+pi32fw mmio firmware.bin        # the device windows the code points at
+pi32fw diff old.bin new.bin     # what the update actually changed
+```
+
+### Where is the code?
+
+**Entropy cannot tell you.** Compiled pi32v2, a zlib stream and a scrambled
+region sit in the same entropy band — the three things you most want to tell
+apart are the three entropy cannot separate.
+
+**Neither can "does it decode?"**, and this is worth measuring rather than
+asserting. Two-byte forms blanket this ISA's encoding space:
+
+| fed to the decoder | recognised as instructions |
+|---|---|
+| 4 KiB of `/dev/urandom` | **82.9%** |
+| 4 KiB of ASCII English | **94.6%** |
+| real vendor-compiled code | 99.7% |
+
+A region at 0.83 is not code; 0.95 tells you nothing. So `pi32fw` scores six
+measurements, five of them heuristics with a measurement behind each, and one
+of them a statistic with a null model.
+
+**Boundary lift** is the statistic, and it's the component that makes this a
+measurement rather than a threshold somebody liked. Sweep a region linearly and
+you have a set of instruction boundaries; decode its branches and you have a set
+of targets. In real code every in-region target lands *on* a boundary — that's
+what it means for the sweep to have recovered the real instruction stream. In
+data the two sets are unrelated. The naive hit rate doesn't work, and it looks
+like it should: when a sweep is almost all two-byte instructions nearly every
+even address *is* a boundary, so garbage scores 0.93 for arithmetic reasons
+that have nothing to do with control flow. So divide by that — by boundary
+density, the hit rate random targets would get:
+
+```text
+lift = hit_rate / density
+```
+
+The null model predicts 1.000 for anything without real control flow. What came
+back:
+
+```text
+region         bytes entrpy  recog    par   wide   lift spread  score   class
+code (vendor)   1050  6.633  0.997  0.016  0.357  1.408  0.650  0.964    code
+rodata           196  5.254  0.888  0.000  0.000  1.000  0.467  0.524    data
+text            4096  4.663  0.964  0.000  0.000  1.000  0.307  0.524    text
+table           4096  2.739  0.921  0.000  0.000  1.000  0.428  0.527    data
+random          4096  7.952  0.832  0.148  0.068  0.998  0.717  0.429  opaque
+zero            4096  0.000  1.000  0.000  0.000  1.000  0.000  0.500    zero
+erased          4096  0.000  0.000  0.000  0.000  1.000  0.000  0.300  erased
+```
+
+**1.408** for code, **0.998** for random bytes. That table is printed by
+`cargo test -p pi32v2-fw -- --ignored --nocapture report`, not typed in here.
+
+### What address was it linked at?
+
+Nothing in a raw dump says, and until you know, every absolute pointer in it
+reads as a wild value.
+
+**Branch targets are no help** — every `jaddr` operand on this ISA is
+pc-relative, so the same code decodes identically at every base. There's a test
+named `branch_targets_are_no_help` that asserts it, because it's the first idea
+anyone has. **Counting pointer-shaped constants doesn't work either**: `.bss`
+pointers outnumber `.rodata` pointers, so the cluster centres on RAM and
+excludes the true base. That failure has its own test too, named for it, so
+this README can't drift away from it.
+
+What works is self-consistency. The *relative* offsets between the image's
+string starts are known exactly; a pointer table holds their *absolute*
+addresses; the gaps have to match. Each match proposes a base, and a base is
+verified by counting how many words of the table land on a string start under
+it.
+
+```text
+$ pi32fw base crates/pi32v2-fw/testdata/image.bin
+base              0x02000120
+                  from a pointer table, corroborated by the
+                  pointer constants in the code region
+```
+
+Exact on the fixture, and exact (`0x01ffd120`) on a 30 KB synthetic image with
+the code at an arbitrary offset.
+
+### What are the functions?
+
+Recursive descent, seeded by entries you give, by an ELF symbol table, or by
+the call targets a linear prepass finds. On the fixture's 14 compiled symbols:
+**11 of 14 at exact addresses with no seeds at all**, 12 with `main`, 14 with
+symbols.
+
+The two the walk never reaches have **no direct call to them anywhere in the
+region** — one was inlined at its only call site, the other is reached through
+`main`'s single indirect branch. So the test asserts that property instead of a
+score, which is the honest claim.
+
+Two details of this ISA that the first implementation got wrong, both now in
+[docs/GOTCHAS.md](docs/GOTCHAS.md): the epilogue is **`pop pc`**, not `rts`, so
+a return detector that only knows the `rt*` mnemonics finds almost no function
+ends; and block cutting has to be two-phase (leaders, then blocks) or a branch
+landing inside an already-walked block produces overlapping blocks.
+
+### What hardware does it talk to?
+
+There is no register map for this SoC family and `pi32fw` does not ship one,
+because every entry in it would be a guess. What it does instead is two steps.
+
+**Statically**, `pi32fw mmio` lists the pages the code materialises constants
+pointing into that the image itself does not contain. RAM shows up there too —
+in the fixture the *busiest* window is `.bss`, which the tests assert, because
+pretending otherwise would be the kind of convenient result that isn't true.
+
+**Dynamically**, the emulator now has a watch list:
+
+```sh
+pi32emu fw.elf --entry panel_init --map 01c08000:1000 --trace-mmio > trace.txt
+pi32fw mmio fw.bin --trace trace.txt --cmd 01c08000 --data 01c08004
+```
+
+The write histogram is what identifies the registers — a command register takes
+many distinct values, a status register is read in a loop and never written —
+so you don't have to know which window is the bus in advance. The end-to-end
+test maps every candidate, runs the panel initialisation, derives the registers
+from the histogram, and asserts the grouped command/data sequences equal the
+fixture's `init_seq[]` byte for byte. No hardware in the room, no register map
+supplied.
+
+> [!NOTE]
+> Measured against a fixture compiled by the real vendor `pi32v2-clang`
+> ([`samples/firmware-shaped.c`](samples/firmware-shaped.c)), because "this
+> region is compiled pi32v2 and that one isn't" is exactly the claim a synthetic
+> stand-in can't test. The classifier is calibrated to one compiler at one
+> optimisation level and will be wrong on hand-written assembly or anything
+> packed. Full details, including the one known-wrong input it has, in
+> **[docs/FIRMWARE.md](docs/FIRMWARE.md)**.
+
 ## Supported hosts
 
 | Host | Compiler | `pi32d` | NEON | Metal sweep | Verified |
@@ -512,6 +662,12 @@ crates/pi32v2-cli/            pi32d
 crates/pi32v2-emu/            the emulator: memory, registers, traps, and the
                               measured divergences from the specification
 crates/pi32v2-emu-cli/        pi32emu
+crates/pi32v2-fw/             the firmware layer: region classification, load-
+                              address recovery, CFG recovery, MMIO discovery,
+                              container readings, image diff
+crates/pi32v2-fw/testdata/    the compiled fixture every measurement is taken
+                              against, with a MANIFEST of how it was built
+crates/pi32v2-fw-cli/         pi32fw
 go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · exec · sweep
                               · bench · gaps · derive
 go/internal/derive/           form derivation, and the gate that makes it
@@ -526,7 +682,13 @@ ghidra/DumpAsm.java           the only Java left: the optional third opinion
 tests/corpus/                 committed reproducers, with a README each
 samples/instruction-variety.c arithmetic, shifts, compares, branches,
                               loads/stores, 64-bit multiply, lockset/lockclr
+samples/firmware-shaped.c     deliberately ordinary firmware: a bus driver, an
+                              init sequence, CRC, a string table, a dense
+                              switch, a dither table, a ring buffer
+samples/build-testdata.sh     builds it with the pinned vendor compiler
 docs/img/                     the encoding diagram, light and dark
+docs/FIRMWARE.md              working on an image you were not given the
+                              source to, with every number measured
 docs/GOTCHAS.md               the things that cost an afternoon
 docs/SPEC-COVERAGE.md         how complete the specification is, measured
 docs/ISA-COMPARISON.md        pi32v2 beside Thumb-2, Blackfin, MSP430, RISC-V
@@ -552,6 +714,8 @@ cargo test --release            # 349 tests
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU
 ./pi32v2ctl gaps                # the specification against llvm-mc
 ./pi32v2ctl derive -n           # re-derive the extension forms, write nothing
+
+cargo test -p pi32v2-fw -- --ignored --nocapture report   # the classifier table
 ```
 
 Tests worth knowing about, because they encode things that were wrong at some point:
@@ -583,6 +747,8 @@ Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most tim
 - **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first — and if you reassemble them with `.byte`, the result lands at address 0, so every `call` and `goto` resolves against 0 and no target means anything. Fine for a boundary comparison, useless for *reading* firmware; place the window at its real load address with a linker script instead.
 - **A compressed firmware member answers a string search with silence**, which is indistinguishable from the string being absent. JieLi marks them with flags bit `0x40`. This one produced a confidently wrong published conclusion before it was caught: enumerate members, check the flag, search the decoded form.
 - **Ghidra rejects paths with a dot-prefixed element** and resolves script bundles through a real path, so `/tmp` on macOS fails with what reads like a Java compile error.
+- **The pi32v2 epilogue is `pop pc`, not `rts`.** Both exist; the compiler returns by popping the return address straight into the program counter. A return detector that only knows the `rt*` mnemonics finds almost no function ends, so a recursive-descent walk runs off the end of every function into whatever follows it.
+- **Cutting basic blocks in one pass produces overlapping blocks.** A branch landing inside an already-walked block has to split it, and a walk that cuts as it goes has already emitted the unsplit version. Two phases — leaders first, then blocks from leader to next leader — makes non-overlap hold by construction.
 - **A raw-binary import isn't disassembled** — the analyzer marks nothing as code.
 
 ## Contributing

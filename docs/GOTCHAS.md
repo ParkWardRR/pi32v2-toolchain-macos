@@ -452,6 +452,93 @@ It is also a reminder that a sweep comparing operand *numbers* cannot see a
 missing *name*. The invariant that catches this class is cheaper and blunter:
 no rendered instruction begins with a space.
 
+## Working on a firmware image
+
+### The epilogue is `pop pc`, not `rts`
+
+Both mnemonics exist. The vendor compiler returns by popping the saved return
+address straight into the program counter, so the `rt*` family barely appears
+in compiled code at all.
+
+A return detector that only knows `rts`/`rti`/`rte`/`rtx` therefore finds
+almost no function ends, and a recursive-descent walk runs off the end of each
+function straight into whatever the linker put after it. Every function comes
+back merged with its neighbour and the call graph is nonsense.
+
+The rule that works: a `pop` whose register list contains `pc` terminates its
+block as a return. Any *other* instruction that writes `pc` is an indirect
+branch, which is a different thing and has to stay different — an indirect
+branch does not end the function, it ends the walk's knowledge of it.
+
+### Cutting basic blocks in one pass produces overlapping blocks
+
+A recursive-descent walk that emits a block when it reaches a terminator looks
+correct until a branch lands in the *middle* of a block it already emitted.
+That block has to split, and the unsplit version has already been recorded.
+What comes out is two blocks that overlap, which breaks every downstream
+consumer that assumes the blocks of a function tile it.
+
+It showed up here as `panel_init` holding both `0x2000130..0x2000152` and
+`0x2000142..0x2000152`.
+
+Two phases fix it by construction rather than by patching:
+
+1. Walk for **leaders** only — every branch target, and the address after
+   every terminator — recording which addresses were executed.
+2. Cut blocks from each leader to the next leader.
+
+Non-overlap is then a property of the algorithm instead of a property the
+tests have to keep checking.
+
+### A `goto` to a known function entry is a call
+
+The compiler tail-calls. Treating that edge as control flow inside the current
+function merges the callee into the caller — which looks, from the recovered
+CFG, exactly like the previous gotcha and is not it. If the target is an
+address already known to be a function entry, record a call and stop walking.
+
+### Branch targets tell you nothing about the load address
+
+Every `jaddr` operand on this ISA is pc-relative, so a region of code decodes
+to identical targets whatever base you assign it. This is the first idea
+anybody has for recovering the load address of a raw dump, and it cannot work.
+`branch_targets_are_no_help` in `crates/pi32v2-fw/src/loadaddr.rs` asserts it,
+so nobody has to rediscover it.
+
+### Clustering pointer-shaped constants finds RAM, not the base
+
+The next idea: collect the constants the code materialises, find the interval
+they fall in, and read the base off the bottom of it. It is defeated by
+`.bss` — a firmware image points at its own RAM more often than at its own
+`.rodata`, so the cluster centres on RAM and *excludes* the true base. It does
+not merely lose precision; it returns an interval the right answer is not in.
+
+What works is self-consistency against something whose layout is already
+known: the gaps between the image's string starts are fixed by the bytes, and
+a pointer table holding their absolute addresses must show the same gaps. The
+index of those gaps has to be bidirectional and has to span non-adjacent
+pairs, because the linker reorders string literals — a real table's first gap
+is frequently negative and skips strings.
+
+### Zero fill decodes to a perfect run of `nop`
+
+Which means "does this region decode cleanly?" scores erased and zeroed flash
+*higher* than real code. Any classifier that asks that question has to test
+for fill before it tests for code, and the order is load-bearing rather than
+stylistic.
+
+### A record-table reading can be genuinely ambiguous
+
+A container directory read four bytes early, with every field offset shifted
+by four, is a *consistent* reading of a padded directory: the same entries
+come out, from a different claim about where the fields are. There is no
+information in the image that resolves it.
+
+So tests over a container reading must assert on the recovered entries, not on
+the field offsets. Asserting the offsets pins one arbitrary member of an
+equivalence class and fails the day the search enumerates in a different
+order.
+
 ## Performance traps
 
 ### "All candidate forms agree on a length" is not a sound prefilter

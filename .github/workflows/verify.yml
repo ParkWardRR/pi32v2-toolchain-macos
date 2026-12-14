@@ -129,6 +129,45 @@ jobs:
         # compiles both sides, not to go looking for ISA defects.
         run: ./pi32v2ctl exec -n 20 -seed 1
 
+      - name: Firmware triage, against the committed fixture
+        # pi32fw's claims are all of the form "this measurement separates
+        # compiled pi32v2 from everything else", and all of them are measured
+        # against crates/pi32v2-fw/testdata/. The unit tests cover the
+        # measurements; this step covers the thing the tests cannot, which is
+        # that the shipped binary still produces them end to end.
+        #
+        # The load address is the assertion worth making here. It is recovered
+        # from the image's own pointer tables with nothing supplied, and the
+        # fixture was linked at 0x02000120, so a regression anywhere in that
+        # chain -- the decoder, the string scanner, the gap index, the
+        # verifier -- shows up as a different number rather than as a
+        # plausible one.
+        run: |
+          fw=crates/pi32v2-fw/testdata/image.bin
+          ./target/release/pi32fw info "$fw"
+          ./target/release/pi32fw base "$fw" | tee /tmp/base.txt
+          grep -qE '^base +0x02000120$' /tmp/base.txt \
+            || { echo "the fixture's link base was not recovered"; exit 1; }
+
+          # Stripped recovery: no --elf, no --entry, so the only seeds are the
+          # call targets the linear prepass finds. Eleven of the fixture's
+          # fourteen symbols are reachable that way; the other three have no
+          # direct call to them anywhere in the region.
+          ./target/release/pi32fw funcs "$fw" \
+            --base 0x02000120 --code-region 0x0:0x400 | tee /tmp/funcs.txt
+          grep -qE '^11 functions' /tmp/funcs.txt \
+            || { echo "stripped function recovery changed"; exit 1; }
+
+          # And with the symbol table, all fourteen, by name.
+          ./target/release/pi32fw funcs "$fw" --base 0x02000120 \
+            --code-region 0x0:0x400 --elf crates/pi32v2-fw/testdata/code.elf \
+            | tee /tmp/named.txt
+          grep -q 'panel_init' /tmp/named.txt \
+            || { echo "ELF symbols were not applied"; exit 1; }
+
+          ./target/release/pi32fw mmio "$fw" --base 0x02000120 --code-region 0x0:0x400
+          ./target/release/pi32fw map "$fw" --json > /dev/null
+
   scalar:
     name: Linux x86_64 (scalar fallbacks)
     runs-on: ubuntu-latest
@@ -143,6 +182,16 @@ jobs:
         run: |
           test -s tests/corpus/spec-overmatch-ff0c.bin \
             || { echo "a cited reproducer is missing from the checkout"; exit 1; }
+
+      - name: Confirm the firmware fixture is present
+        # Same failure mode, same blanket *.bin rule. Every number in
+        # docs/FIRMWARE.md is measured against these, and a test that cannot
+        # find its fixture is a test that does not run.
+        run: |
+          for f in code.bin rodata.bin image.bin code.elf MANIFEST; do
+            test -s "crates/pi32v2-fw/testdata/$f" \
+              || { echo "crates/pi32v2-fw/testdata/$f is missing"; exit 1; }
+          done
 
       - name: Rust tests
         # The same agreement tests, with NEON unavailable, so the scalar
