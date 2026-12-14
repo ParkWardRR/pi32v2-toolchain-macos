@@ -10,11 +10,21 @@ repository.workspace = true
 authors.workspace = true
 
 # The IR is committed so `cargo build` needs neither network nor Ghidra.
-include = ["src/**", "build.rs", "isa/**", "README.md"]
+# `extensions/` is read by build.rs and `oracle/` by an `include_str!` in a
+# test, so both have to travel with the crate or a packaged copy stops
+# building.
+include = [
+    "src/**",
+    "build.rs",
+    "isa/**",
+    "extensions/**",
+    "oracle/**",
+    "README.md",
+]
 
 # No runtime dependencies: everything here is generated static data.
 [dependencies]
 
 [build-dependencies]
-sleigh-mini = { path = "../sleigh-mini", version = "0.2.0" }
+sleigh-mini = { workspace = true }
 serde_json = "1"

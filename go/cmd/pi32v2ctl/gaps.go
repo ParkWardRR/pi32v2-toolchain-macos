@@ -70,7 +70,7 @@ import (
 var gapFills = []uint16{0x0000, 0xffff, 0x5555, 0xaaaa, 0x0001, 0x8000}
 
 // deriveFills is what `derive` searches with: [gapFills] plus every value of
-// halfword 1's low nibble, with all the other bits clear.
+// each of halfword 1's four nibbles, with all the other bits clear.
 //
 // Group-7 blocks put their selector fields in those four bits. The double-word
 // load/store block is the worked example: `imm1617` (bits 0..1) chooses one of
@@ -87,14 +87,27 @@ var gapFills = []uint16{0x0000, 0xffff, 0x5555, 0xaaaa, 0x0001, 0x8000}
 // missing is the point — picking fillers to fix the block you are looking at
 // leaves the same hole everywhere else.
 //
+// The same argument then applies to the other three nibbles, and the
+// sixty-four-bit pair shift is where it was collected on: `ins0011=0x1d0`
+// puts its operator in bits 10..=11 and requires bits 4..=7 clear, so
+// `<<<=` and `>>>=` are reachable only through 0x0400 and 0x0c00. Every
+// filler that sets bit 10 or 11 in the low-nibble set also sets bits 4..=7
+// — 0x5555, 0xaaaa, 0xffff — and the vendor rejects all three, so the
+// opcode never became a candidate and 991 of the 1966 encodings the vendor
+// decodes there stayed holes. Sweeping each nibble in turn is the version of
+// "the whole nibble" that does not have to be rediscovered per block.
+//
 // Widening the search costs oracle probes and nothing else. A form still has
 // to pass the same verification gate to be kept, so a filler that reaches a
 // real instruction can only add coverage, never weaken it.
 var deriveFills = func() []uint16 {
 	f := append([]uint16{}, gapFills...)
-	for v := uint16(0); v <= 0x000f; v++ {
-		if !slices.Contains(f, v) {
-			f = append(f, v)
+	for shift := 0; shift < 16; shift += 4 {
+		for v := uint16(0); v <= 0x000f; v++ {
+			x := v << shift
+			if !slices.Contains(f, x) {
+				f = append(f, x)
+			}
 		}
 	}
 	return f

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-emu"
+description = "A pi32v2 emulator driven by the generated SLEIGH semantics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# No runtime dependencies: the semantics come from pi32v2-isa and the ELF
+# loader is forty lines of header parsing, which is less than the cost of
+# depending on something that parses every ELF there is.
+[dependencies]
+pi32v2-dis = { workspace = true }
+pi32v2-isa = { workspace = true }

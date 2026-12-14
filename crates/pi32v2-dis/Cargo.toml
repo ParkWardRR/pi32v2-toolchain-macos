@@ -10,7 +10,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-pi32v2-isa = { path = "../pi32v2-isa", version = "0.2.0" }
+pi32v2-isa = { workspace = true }
 
 [features]
 default = ["simd"]

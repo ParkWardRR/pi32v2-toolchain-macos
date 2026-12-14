@@ -11,6 +11,8 @@
 //	pi32v2ctl doctor    what is installed and what is missing
 //	pi32v2ctl verify    cross-check pi32d against llvm-objdump
 //	pi32v2ctl fuzz      differential fuzz the same two decoders
+//	pi32v2ctl exec      differential-test the semantics: run compiled C in
+//	                    pi32emu and on this host, and require the same answer
 //	pi32v2ctl sweep     exhaustive encoding-space sweep, GPU vs CPU
 //	pi32v2ctl bench     compare pi32d against the Ghidra path, if present
 package main
@@ -33,6 +35,14 @@ usage:
   pi32v2ctl verify [-src f.c] [-bin b]   cross-check pi32d vs llvm-objdump
                    [-with-ghidra]        add Ghidra as a third opinion
   pi32v2ctl fuzz   [-n N] [-seed S]      differential fuzz, N random programs
+  pi32v2ctl exec   [-n N] [-seed S]      semantic differential: compile C for
+                   [-src f.c]            pi32v2 and for this host, call the
+                   [-faithful]           same function with the same arguments
+                                         in pi32emu and natively, and require
+                                         the same answer. The only oracle
+                                         there is for semantics -- the vendor
+                                         ships no simulator and Ghidra cannot
+                                         execute.
   pi32v2ctl sweep  [-lo H] [-hi H]       exhaustively classify the encoding
                    [-cpu] [-gpu]         space on the GPU and the CPU, and
                                          require them to agree
@@ -74,6 +84,8 @@ func main() {
 		err = cmdVerify(args)
 	case "fuzz":
 		err = cmdFuzz(args)
+	case "exec":
+		err = cmdExec(args)
 	case "sweep":
 		err = cmdSweep(args)
 	case "derive":

@@ -113,6 +113,22 @@ jobs:
         # breaks everything, not to go looking.
         run: ./pi32v2ctl fuzz -n 40 -seed 1
 
+      - name: Confirm the emulator ships its divergence list
+        # The list is load-bearing: it is what says which encodings pi32emu
+        # deliberately runs the vendor's way instead of the specification's,
+        # and an empty one would mean the extension layer had quietly
+        # stopped being applied.
+        run: |
+          ./target/release/pi32emu --divergences | tee /tmp/div.txt
+          grep -qE '^The specification and the vendor toolchain disagree about what [0-9]+ instruction' /tmp/div.txt \
+            || { echo "pi32emu reported no divergences at all"; exit 1; }
+
+      - name: Semantic differential, pi32emu against this host
+        # Also small. The campaigns are fourteen seeds at -n 150; this is
+        # here to catch a regression in the emulator or in the harness that
+        # compiles both sides, not to go looking for ISA defects.
+        run: ./pi32v2ctl exec -n 20 -seed 1
+
   scalar:
     name: Linux x86_64 (scalar fallbacks)
     runs-on: ubuntu-latest

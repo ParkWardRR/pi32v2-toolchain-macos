@@ -37,30 +37,35 @@ func repoRoot() string {
 }
 
 // findPi32d locates the native disassembler.
-func findPi32d() (string, error) {
-	if p := os.Getenv("PI32D"); p != "" {
+func findPi32d() (string, error) { return findTool("pi32d", "PI32D") }
+
+// findTool locates one of this repository's own binaries: the environment
+// override first, then the cargo output directories, then alongside this
+// executable.
+func findTool(name, env string) (string, error) {
+	if p := os.Getenv(env); p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
 		}
-		return "", fmt.Errorf("PI32D=%s does not exist", p)
+		return "", fmt.Errorf("%s=%s does not exist", env, p)
 	}
 	root := repoRoot()
 	var candidates []string
 	if root != "" {
 		candidates = append(candidates,
-			filepath.Join(root, "target", "release", "pi32d"),
-			filepath.Join(root, "target", "debug", "pi32d"),
+			filepath.Join(root, "target", "release", name),
+			filepath.Join(root, "target", "debug", name),
 		)
 	}
 	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "pi32d"))
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), name))
 	}
 	for _, c := range candidates {
 		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("pi32d not found; run `cargo build --release` or set PI32D")
+	return "", fmt.Errorf("%s not found; run `cargo build --release` or set %s", name, env)
 }
 
 // findSample locates the bundled C sample.

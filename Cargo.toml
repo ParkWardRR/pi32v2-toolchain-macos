@@ -5,11 +5,22 @@ members = [
     "crates/sleigh-mini",
     "crates/pi32v2-isa",
     "crates/pi32v2-dis",
+    "crates/pi32v2-emu",
+    "crates/pi32v2-emu-cli",
     "crates/pi32v2-cli",
 ]
 
+[workspace.dependencies]
+# Intra-workspace paths, with the version taken from `workspace.package` in one
+# place. Spelling `version = "0.2.0"` in each crate's own manifest meant a
+# release bump broke the build until all nine copies were found.
+sleigh-mini = { path = "crates/sleigh-mini", version = "0.3.0" }
+pi32v2-isa = { path = "crates/pi32v2-isa", version = "0.3.0" }
+pi32v2-dis = { path = "crates/pi32v2-dis", version = "0.3.0" }
+pi32v2-emu = { path = "crates/pi32v2-emu", version = "0.3.0" }
+
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "BlueOak-1.0.0"
