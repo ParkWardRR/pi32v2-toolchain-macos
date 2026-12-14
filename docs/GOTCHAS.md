@@ -174,6 +174,45 @@ Same instruction, same bytes, same registers — `r3_r2` vs `r2_r3`. Neither is
 wrong; they name the pair high-first and low-first respectively. Worth knowing
 before you conclude the two disagree.
 
+### SLEIGH does not rank patterns by how many bits they constrain
+
+This one cost 358 wrong instructions before `verify -with-ghidra` found it.
+
+When two constructors both match an encoding, SLEIGH orders them by
+*specialization*: A beats B when A constrains every bit B does, to the same
+values, and at least one bit more. That is a **partial** order. Patterns whose
+masks overlap without either containing the other are not ordered at all, and
+SLEIGH leaves them in source order.
+
+Sorting by bit count instead looks like the same thing and is not. pi32v2 has a
+large family where it differs:
+
+```text
+ins0712   halfword-0 bits  7..=12   6 bits    the compare-and-branch family
+ins0411   halfword-0 bits  4..=11   8 bits    the conditional-block grid
+ins0011   halfword-0 bits  0..=11  12 bits    loads, stores, register lists
+```
+
+None of the three contains another. By bit count the loads win every
+collision; by SLEIGH's rule the branch wins, because it is first in the file
+and nothing specializes it. Real Ghidra reads `50 fe 08 5c` as
+`jg r0,#-0x152,0x00000014`; this repository read it as
+`lb.z r5, [r0 + 0xc08]` until the ordering was replaced with a stable
+topological sort over the specialization relation (`specializes` in
+`crates/pi32v2-isa/build.rs`).
+
+Two traps inside the fix, both of which bit:
+
+- **Insertion sort is not a topological sort.** "Insert each pattern before the
+  first one it specializes" hoists a load that specializes some unrelated
+  general form above a branch it has no relation to. Kahn's algorithm —
+  repeatedly emit the earliest-defined pattern nothing unemitted specializes —
+  gives the right answer.
+- **The group is part of the pattern.** If the group selector is kept beside
+  the mask rather than in it, forms in different groups appear to specialize
+  each other, and one spurious edge is enough to delay a pattern past one it
+  should precede.
+
 ### Instruction widths are 2, 4 and 6 bytes
 
 In one small sample: `80 00` (2), `35 e4 01 01` (4), `c1 ff 00 80 c0 01` (6).
@@ -242,6 +281,51 @@ what makes an exhaustive sweep feasible: the 2^32 combinations of the first
 two halfwords are the entire decision space, rather than a sample of 2^48.
 `pi32v2-dis` has a test asserting it, because an upstream change here would
 quietly invalidate the completeness claim.
+
+### A coverage figure measures the decoder, not just the specification
+
+`gaps` classifies each probe by what `pi32d --classify --pure-sleigh` says, so
+"the specification has no form here" really means "no form here won the
+match". Those differ whenever the ranking is wrong: 28 register-list encodings
+were being claimed by a form that should have lost, which put them in the
+**over-match** column instead of the **gap** column. Fixing the ranking moved
+them, and the published pure-path figures moved with them — 6,249 gap opcodes
+became 6,277 and 2,000 over-match opcodes became 1,972, against an unchanged
+specification at an unchanged commit.
+
+The lesson is not to distrust the measurement; it is that a number labelled
+"what upstream is missing" is only as good as the decoder that produced it,
+and a number quoted upstream has to be corrected when the decoder is. The
+agreement percentage, 88.0976%, did not move at all: a form matching where it
+should not and a form not matching where it should are both disagreements with
+the vendor, so only the *attribution* changed.
+
+### A guard on a counter field can exclude the counter's own floor
+
+`pi32v2_ins_stack.sinc`'s `push {reglist3}` carries `ins0003 > 0` where its
+`pop` twin carries nothing, so `[--sp] = {r3-r0}` — the whole low half, nibble
+zero — has no form while `{r3-r0} = [sp++]` decodes. A bound that reads like a
+sanity check on a count is a bound on an opcode field, and the field reaches
+zero.
+
+Worth checking for in any table where a context variable is assigned from an
+instruction field: the assignment makes the field's whole range meaningful,
+including the end the guard was written to exclude.
+
+### A push and its pop must be read as a pair, not as two bodies
+
+`pushreg` pre-decrements and stores; `popreg` loads and post-increments. So a
+list's push order and its pop order have to be *opposite* for the frame to
+round-trip, and reading either constructor on its own tells you nothing about
+whether they do. `poprl4` recurses the same way `pshrl4` does — which looks
+right line by line and rotates the registers in practice. Three of the four
+lists in that file mirror correctly; the one that does not is the one a
+compiler emits in every prologue.
+
+The test that catches this is a round trip (`push`, clobber, `pop`, compare),
+not a reading. It also wants distinct values in every register: the first
+attempt here looked like an identity because the two registers involved both
+held the emulator's uninitialised-register poison.
 
 ## Performance traps
 

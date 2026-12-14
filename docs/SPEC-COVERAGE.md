@@ -69,12 +69,12 @@ Over all 65,536 halfword-0 values against six halfword-1 fillers
 | --- | ---: | ---: | ---: |
 | agree | 346,414 | 88.10% | — |
 | width disagree | 96 | 0.02% | 16 |
-| spec gap | 35,703 | 9.08% | 6,249 |
-| spec over-match | 11,003 | 2.80% | 2,000 |
+| spec gap | 35,871 | 9.12% | 6,277 |
+| spec over-match | 10,835 | 2.76% | 1,972 |
 
 That is the specification measured on its own, which is what this document is
 about and what `pi32v2ctl gaps` reports by default. `pi32d` as shipped also
-carries 3,671 derived forms for the gap, and `gaps -pure=false` measures that
+carries 3,918 derived forms for the gap, and `gaps -pure=false` measures that
 instead:
 
 | outcome | probes | share | opcodes |
@@ -84,13 +84,26 @@ instead:
 | gap | **48** | 0.01% | **16** |
 | over-match | 11,003 | 2.80% | 2,000 |
 
-The coverage gap is down from 6,249 opcodes to 16, all of them one family —
+The coverage gap is down from 6,277 opcodes to 16, all of them one family —
 see [the one cube that cannot be split](#the-one-cube-that-cannot-be-split).
 
-The width disagreements and over-matches are untouched by that, and
-necessarily so: in both the specification *has* a form and decodes, just
-wrongly, so a derived form is never reached. Only the gap was ever a gap. See
+The width disagreements are untouched by that, and necessarily so: there the
+specification *has* a form and decodes, just at the wrong length, so a derived
+form is never reached. Only the gap was ever a gap. See
 [the derived extension layer](../README.md#the-derived-extension-layer).
+
+The over-match count does move, by 168 probes across 28 opcodes, and those 28
+are worth naming. They are the parallel-prefixed twins of the register-list
+rows in [finding 11](UPSTREAM-FINDINGS.md): `0xc444`–`0xc44f`,
+`0xc450`–`0xc453` and `0xc464`–`0xc46f`. SLEIGH's `parainst` table remaps
+prefix 6 to group 0, so `pop {…}` and `push {…}` are reachable with the
+parallel prefix as far as the specification is concerned; the vendor assembler
+rejects every one of them. The specification alone does not reach them because
+its own counter guard stops first — it is the shipped decoder's widened-guard
+pass (the one that recovers the 28 *unprefixed* encodings the specification
+cannot decode) that follows the remap through. The trade is deliberate: 28
+encodings `clang` emits in every prologue, against 28 the assembler will never
+emit at all.
 
 A stricter check than the gap count, and the one worth quoting: over the same
 393,216 probes, **no derived form renders an encoding differently from the
@@ -104,8 +117,8 @@ none against a derived one.
 `derive` reports two coverage figures and they are not interchangeable:
 
 ```
-verified           3707 forms, covering 6235 of 6251 opcodes (99.7%)
-                         and 119950 of 120222 probes (99.8%), in 4 pass(es)
+verified           3954 forms, covering 6758 of 6774 opcodes (99.8%)
+                         and 386200 of 386662 probes (99.9%), in 5 pass(es)
 ```
 
 The first counts *halfword-0 values*: an opcode is covered once some derived
@@ -114,8 +127,8 @@ specific (halfword 0, filler) pair the oracle decodes. An opcode whose
 addressing modes live in halfword 1 is a dozen renderings, not one, and
 covering any of them satisfies the first measure while the rest still miss.
 
-The opcode figure cannot see that difference, and for a while it read **6,251
-of 6,251 (100.0%)** while 127 opcodes still had gap probes, because a form
+The opcode figure cannot see that difference, and for a while it read
+**100.0%** while 127 opcodes still had gap probes, because a form
 narrowed during derivation covers its opcode without covering every encoding of
 it. That is why both are printed, and why the probe figure is the one to quote.
 
@@ -190,11 +203,15 @@ and `r5 = r2 + r7` are one form seen twice, not two findings:
 | | distinct forms | opcode findings |
 | --- | ---: | ---: |
 | width disagreements | 4 | 16 |
-| missing instructions | 1,742 | 10,395 |
-| over-permissive forms | 206 | 2,012 |
+| missing instructions | 1,750 | 10,423 |
+| over-permissive forms | 206 | 1,984 |
 
-The missing instructions by width: 4,259 opcode findings are 2-byte forms,
+The missing instructions by width: 4,287 opcode findings are 2-byte forms,
 6,088 are 4-byte, 48 are 6-byte.
+
+(`pi32d` as shipped reports 2,012 over-permissive findings rather than 1,984:
+the extra 28 are the parallel-prefixed register lists described above, which
+the specification's own counter guard keeps it from reaching.)
 
 ### The largest families of missing instructions
 
@@ -202,8 +219,9 @@ The missing instructions by width: 4,259 opcode findings are 2-byte forms,
 | ---: | --- | --- |
 | 512 | 2B | `r# = [r#++=r#]` and the store, halfword and byte variants (6 forms) |
 | 512 | 2B | `r# = [sp+#]` / `[sp+#] = r#` |
-| 96 | 4B | `[r#+#] += #`, `[r#+#] &= #`, `[r#+#] ^= #` — read-modify-write on memory |
+| 96 each | 4B | `[r#+#] += #` and `[r#+#] &= #`; 64 for `[r#+#] ^= #` — read-modify-write on memory |
 | 64 | 4B | `r11_r10 = r# *|*|*|* #` — multiply-accumulate into a register pair |
+| 37 | 2B | the register lists — `{rX-r4} = [sp++]`, `[--sp] = {rets, r3-rX}` and the rest of [finding 11](UPSTREAM-FINDINGS.md) |
 | 32 | 4B | `r1_r0 = r#,r# +|+ r#,r# (usat)` / `(ssat)` — saturating dual add |
 
 Post-increment-indexed and stack-relative loads and stores are not exotic;

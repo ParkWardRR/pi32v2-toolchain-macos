@@ -230,7 +230,7 @@ have" has an answer. For pi32v2 it does not, and the gap is large:
 | instruction forms in the SLEIGH specification | 326 |
 | distinct mnemonics in that specification | 98 |
 | distinct mnemonics the compiler actually emitted across 3000 programs | 63 |
-| opcodes the **vendor's assembler** decodes that the specification has no form for | **6,249** |
+| opcodes the **vendor's assembler** decodes that the specification has no form for | **6,277** |
 
 That last row is the one that matters. The best available community
 specification is missing thousands of opcodes the vendor's own tools know
@@ -287,7 +287,7 @@ at `e1bd070`.
 ```sh
 ./pi32v2ctl setup                      # the vendor toolchain, pinned and hash-checked
 ./pi32v2ctl fuzz -n 3000               # the width mix and mnemonic count
-./pi32v2ctl gaps                       # the 6,249-opcode coverage gap
+./pi32v2ctl gaps                       # the 6,277-opcode coverage gap
 ./pi32d --spec                         # form and table counts
 
 # opcode-space utilisation: every halfword 0, with halfword 1 zeroed

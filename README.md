@@ -1,6 +1,6 @@
 # pi32v2-toolchain-macos
 
-**Compile and disassemble JieLi pi32v2 firmware natively on Apple Silicon — no VM, no Docker, no Wine, and no JVM.** Then prove the decoders agree, instruction by instruction, in milliseconds.
+**Compile, disassemble and *run* JieLi pi32v2 firmware natively on Apple Silicon — no VM, no Docker, no Wine, and no JVM.** Then prove the decoders agree instruction by instruction, and the emulator agrees with the hardware's own compiler call by call.
 
 [![License: BlueOak-1.0.0](https://img.shields.io/badge/license-BlueOak--1.0.0-blue.svg)](LICENSE.md)
 [![Platform](https://img.shields.io/badge/platform-macOS%20arm64-black?logo=apple&logoColor=white)](#supported-hosts)
@@ -10,6 +10,8 @@
 [![cross-check](https://img.shields.io/badge/cross--check-36%2F36%20boundaries%20agree-brightgreen)](#what-verify-proves)
 [![fuzz](https://img.shields.io/badge/differential%20fuzz-303k%20instructions%20%C2%B7%200%20disagreements-brightgreen)](#differential-fuzzing)
 [![sweep](https://img.shields.io/badge/encoding%20space-4.29G%20swept%20exhaustively-brightgreen)](#the-exhaustive-sweep)
+[![emulator](https://img.shields.io/badge/emulator-semantics%20from%20the%20spec%27s%20own%20p--code-brightgreen)](#the-emulator)
+[![semantic differential](https://img.shields.io/badge/semantic%20differential-24.8k%20calls%20%C2%B7%200%20disagreements-brightgreen)](#the-semantic-differential)
 
 [![Rust](https://img.shields.io/badge/decoder-Rust%20%2B%20ARM%20NEON-orange?logo=rust&logoColor=white)](#architecture)
 [![Go](https://img.shields.io/badge/CLI-Go%20%C2%B7%20zero%20deps-00ADD8?logo=go&logoColor=white)](#architecture)
@@ -61,7 +63,9 @@ Ghidra is **not required**. Neither is a network connection to build: the extrac
 ```sh
 ./pi32d firmware.bin                       # disassemble, with block structure
 ./pi32d --stats firmware.bin               # widths, coverage, mnemonics
+./pi32emu a.elf --arg 7 --regs             # run it, and dump the registers
 ./pi32v2ctl fuzz -n 500                    # differential-fuzz against llvm-objdump
+./pi32v2ctl exec -n 100                    # differential-run against this host
 ./pi32v2ctl sweep                          # sweep the whole encoding space
 ./pi32v2ctl gaps                           # what the specification does not know
 ./pi32v2ctl doctor                         # what is installed, and is it consistent
@@ -177,8 +181,8 @@ A difference from `llvm-objdump` is not automatically a bug here. There are four
 | | what it means | whose problem |
 |---|---|---|
 | **decoder disagreement** | both decoders claim to know the encoding and disagree | **mine.** Currently zero. |
-| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,249 distinct opcodes as `gaps` samples it, 6,251 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for all but 16 of them, covering all but 48 of the 120,222 encodings the probe set reaches; `--pure-sleigh` reproduces Ghidra's silence exactly |
-| **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 2,000 distinct opcodes, 11,003 encodings |
+| **specification coverage gap** | the SLEIGH spec has no form at all, so Ghidra does not decode it, but the vendor's compiler emits it | upstream — 6,277 distinct opcodes as `gaps` samples it, 6,774 under `derive`'s wider search. `pi32d` has a [derived form](#the-derived-extension-layer) for all but 16 of them, covering all but 48 of the 393,216 encodings the probe set reaches; `--pure-sleigh` reproduces Ghidra's silence exactly |
+| **specification over-match** | the spec claims a *shorter* instruction than the vendor does | upstream — 1,972 distinct opcodes, 10,835 encodings |
 | **specification wrong value** | the spec has a form and decodes the operand to the wrong constant | upstream — `packedimm12`, two of its four replication selectors |
 
 All four are measured against the pinned upstream commit. [An open upstream pull request](#findings-for-upstream) already closes most of the coverage gap, which is the first thing to know before reading those figures as outstanding work.
@@ -210,12 +214,12 @@ spec over-matches           54 encodings, 1 distinct, verified   (upstream)
 ```
 
 Those gap figures are what *fuzzing reached*, not what exists: the exhaustive
-measurement puts the real number at 6,249 opcodes. Keeping the campaign's own
+measurement puts the real number at 6,277 opcodes. Keeping the campaign's own
 numbers here rather than back-filling them is the point — it is the clearest
 available statement of how far a 3000-program fuzz campaign sees into a
 2³²-encoding space. See [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). A
 `pi32d` built with the derived extension layer reports 16 of them as gaps,
-down from 6,249.
+down from 6,277.
 
 Across three independent seeds: **302,848 instructions compared, zero decoder
 disagreements.** Every residual difference is attributed upstream with
@@ -271,20 +275,20 @@ Things this work turned up in the SLEIGH specification. All are upstream observa
 | PR #1's two `iff` constructors are unreachable | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7671536475) |
 
 > [!IMPORTANT]
-> **Measured against the open pull request, not only against `main`.** [PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and unmerged, and it more than doubles the form count — 326 to 838. Filing anything against `main` without saying so would be reporting work somebody has already done. Its branch was extracted into the same IR, `pi32d` rebuilt from it, and the same probe set re-run: agreement 88.10% → **91.74%**, coverage gap 6,249 → **357** opcodes, while width disagreements go 16 → **28** and the spec-decodes-vendor-rejects count rises. Of the five findings against `main`, one is untouched by it, one half-fixed, one already fixed, one 94% closed, and one partly fixed and partly worsened. The sixth finding is a defect in the PR itself and does not exist in `main`.
+> **Measured against the open pull request, not only against `main`.** [PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1) is open and unmerged, and it more than doubles the form count — 326 to 838. Filing anything against `main` without saying so would be reporting work somebody has already done. Its branch was extracted into the same IR, `pi32d` rebuilt from it, and the same probe set re-run: agreement 88.10% → **91.74%**, coverage gap 6,277 → **357** opcodes (the PR column measured before this repository's form-ranking fix; see [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md)), while width disagreements go 16 → **28** and the spec-decodes-vendor-rejects count rises. Of the five findings against `main`, one is untouched by it, one half-fixed, one already fixed, one 94% closed, and one partly fixed and partly worsened. The sixth finding is a defect in the PR itself and does not exist in `main`.
 
 | finding | detail |
 |---|---|
 | **1 unreachable form** | `sub regAl, regBl, regCxl is group=6` (`pi32v2_ins_para_arithops.sinc:11`) — the spec's only parallel arithmetic form. Nothing can select it: `parainst` assigns `group=0` for prefix 6 and never 6. The whole file is that one form. |
 | **1 over-match** | halfword `0xff0c` matches `or [eregA+offset], #packedimm12` as 4 bytes, where the vendor reads a 6-byte signed compare-and-branch. Reaches every immediate that form accepts. Verified against Ghidra on 9 encodings. |
-| **6,249 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes all but 16 of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
+| **6,277 opcodes with no usable form** | instructions the vendor's own disassembler decodes that the specification has no form for at all — `r2 = [r0++=r10]`, `r0 = [sp+128]`, `[r0+4] += 1`, and thousands more. Measured over the whole opcode space by `pi32v2ctl gaps`, not sampled: differential fuzzing had put this at 58, which was only ever however many it happened to reach. `pi32d` now decodes all but 16 of them; see [the derived extension layer](#the-derived-extension-layer) and [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md). |
 | **double-word displacements are 256× too large** | `ldw edregA, [eregB + imm24]` (`pi32v2_ins_loadstore.sinc:109`) places the halfword-0 part of the displacement 8 bits too high, so `51 ec 00 00` reads `[r0 + 0x10000]` where the vendor reads `d[r0+256]` — it points the reader 64 KB away from the real access. The term is wrong three ways at once: eight bits too high, unsigned where the hardware is signed, and one bit too wide, since hw0 bit 3 is an addressing-mode selector rather than displacement. PR #1 independently arrives at the correct expression; what remains missing in `main` *and* in PR #1 is ten of the block's fourteen renderings. |
 | **`packedimm12` decodes two selectors wrong** | the specification's twelve-bit expanded immediate is ARM's `ThumbExpandImm`, and it mislabels one case. Selector 1 carries the value that belongs to selector 2, and selector 2 has no production at all — so an encoding with selector 1 disassembles to the wrong constant, and one with selector 2 does not disassemble. Measured at halfword 0 `0xef80` with the byte `0xAB`, the hardware gives `0xAB`, `0xAB00AB`, `0xAB00AB00`, `0xABABABAB`; the specification gives `0xAB`, `0xAB00AB00`, nothing, `0xABABABAB`. `notpackedimm12` repeats both mistakes, and separately complements twice — once in the disassembly action and again in the p-code — for five of its six productions, so its listing and its semantics disagree. |
 | **16 opcodes read at the wrong length** | the serious kind. In the `0xff__` conditional-branch block the specification reads a 6-byte branch as a 4-byte `or [reg+off], #imm`, which shifts every byte after it rather than mangling one line. `gaps -deep` shows all 16 disagree with the vendor for **every one** of the 65536 halfword-1 values — 1,048,576 encodings, zero agreement. Real Ghidra reproduces the same wrong reading, which is what makes it upstream. |
 
 ## The derived extension layer
 
-The specification cannot decode 6,249 of the opcodes the vendor's own
+The specification cannot decode 6,277 of the opcodes the vendor's own
 assembler accepts. `pi32v2ctl derive` reconstructs forms for them by
 interrogating that assembler, and `pi32d` decodes with them by default.
 
@@ -315,9 +319,9 @@ had to be found the hard way:
   simply one form per bitmap, and there are 65,536 of those. Modelling the
   spelling instead of the value turns that into one form per instruction.
 
-Result: 3,671 forms. Over the whole opcode space against six halfword-1
+Result: 3,918 forms. Over the whole opcode space against six halfword-1
 fillers, agreement with the vendor goes from **88.10% to 97.17%** and the
-coverage gap from 35,703 probes across 6,249 opcodes to **48 across 16**. The
+coverage gap from 35,871 probes across 6,277 opcodes to **48 across 16**. The
 stricter claim, and the one worth quoting: over those same 393,216 probes, no
 derived form renders an encoding differently from the vendor.
 
@@ -375,6 +379,82 @@ table being empty.
   encoding, and how many encodings its rendering was checked against — random
   draws plus every field driven to all-clear and all-set.
 
+## The emulator
+
+`pi32emu` runs pi32v2 code. Its semantics are **generated from the
+specification's own p-code**, the same SLEIGH bodies Ghidra's decompiler reads,
+so the emulator and the disassembler are two views of one extracted IR rather
+than two hand-written readings of the ISA.
+
+```sh
+./pi32emu a.elf --arg 7 --regs          # run from the ELF entry, dump registers
+./pi32emu --entry f --arg 3 --arg 4 a.elf
+./pi32emu --raw 0x1000 blob.bin --trace # a raw blob, one line per instruction
+./pi32emu --divergences                 # where it does not follow the spec, and why
+```
+
+It models the register space at the specification's own offsets (`sp` at
+`0x138`, `psr` at `0x114`, `mult_addr` at `0x160`), the 2/4/6-byte widths, the
+conditional-block and repeat-block structures, delay slots, and the 21 `define
+pcodeop` userops — which have no bodies in the specification, so they are
+surfaced by name rather than guessed at.
+
+### The semantic differential
+
+A disassembler can be checked by comparing text. An emulator cannot: the
+mnemonic can be right, the length can be right, and the *meaning* still wrong,
+and no amount of listing-versus-listing comparison will show it. So `pi32v2ctl
+exec` generates C, compiles it twice — once with `clang --target=pi32v2` and
+once for this host — runs each function in `pi32emu` and natively with the same
+arguments, and requires the same answer.
+
+```sh
+./pi32v2ctl exec -n 150 -seed 7         # generate, compile both ways, compare
+./pi32v2ctl exec -src prog.c            # one file of your own
+./pi32v2ctl exec -keep-failures ./out    # keep the C of anything that disagreed
+```
+
+```
+==> semantic differential: pi32emu vs the same C on this host
+  programs built for both targets  129
+  programs skipped                 21
+  calls compared                   1842
+  calls that trapped               0
+  semantic disagreements           0
+  pi32emu and this host agree on every call compared.
+```
+
+Across fourteen seeds: **1,804 programs, 24,812 calls compared, zero
+disagreements.** The skipped programs are the ones whose signature the harness
+cannot compare a word at a time; they are still decoded, just not run.
+
+Both sides compile with `-fwrapv`. Without it the generated programs overflow
+signed arithmetic, `(r * c) / c` folds to `r` under one optimiser and not the
+other, and the differential reports a disagreement that is nobody's bug.
+
+This is what found the defects below. Five of them are invisible to a listing:
+
+| found by running, not reading | what it cost |
+|---|---|
+| the carry flag has no producer, and `addc`/`subc` no consumer | every 64-bit `+` and `-` wrong in its high word |
+| `jbe` renders `<=` and executes `>=` | a loop bounded above branches inverted |
+| `je` zero-extends an immediate its `jne` sibling sign-extends | every comparison against a negative constant tests a different constant |
+| the four-byte bit test reads a mask where the hardware has a bit index | `switch (x & 1)` always reaches `default` |
+| every register-list row is missing one of its two productions | `[--sp] = {r6-r4}`, the prologue of any function that uses r4 upwards, decodes to nothing — 37 encodings, and Ghidra decodes none of them |
+| the `…reglist4` pop unwinds a frame in the order that scrambles it | `push {rets, r4-rX}` and its matching `pop` rotate the registers instead of restoring them |
+| the inline `bitmask` splices its payload one byte too high | every constant that form loads is 256× too large |
+
+### Where it deliberately does not follow the specification
+
+Running the specification literally does not run compiled C, because the
+specification is wrong about a measurable set of encodings. `pi32emu` runs the
+*vendor's* reading by default and the specification's under `--faithful`, and
+every divergence is listed, with a witness, by `pi32emu --divergences`. Two
+tests keep that list honest: one sweeps every encoding of every grid the
+override claims through both readings and fails on any disagreement the list
+does not name, and the other fails on any entry whose witness no longer
+disagrees — so the list can be neither too short nor too long.
+
 ## Supported hosts
 
 | Host | Compiler | `pi32d` | NEON | Metal sweep | Verified |
@@ -406,10 +486,15 @@ crates/sleigh-mini/           SLEIGH-subset parser → IR, including the p-code
 crates/pi32v2-isa/            build.rs codegen; committed IR under isa/
 crates/pi32v2-isa/extensions/ derived.ext — forms the specification lacks,
                               reconstructed and verified, with the evidence
+crates/pi32v2-isa/oracle/     what llvm-mc answers, measured exhaustively,
+                              for the operands the specification gets wrong
 crates/pi32v2-dis/            decoder, NEON paths, block framing, sweep
 crates/pi32v2-cli/            pi32d
-go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · sweep · bench
-                              · gaps · derive
+crates/pi32v2-emu/            the emulator: memory, registers, traps, and the
+                              measured divergences from the specification
+crates/pi32v2-emu-cli/        pi32emu
+go/cmd/pi32v2ctl/             setup · doctor · verify · fuzz · exec · sweep
+                              · bench · gaps · derive
 go/internal/derive/           form derivation, and the gate that makes it
                               trustworthy: verify before believing
 go/internal/oracle/           llvm-mc as a bulk oracle, with the stream
@@ -427,8 +512,8 @@ docs/GOTCHAS.md               the things that cost an afternoon
 docs/SPEC-COVERAGE.md         how complete the specification is, measured
 docs/ISA-COMPARISON.md        pi32v2 beside Thumb-2, Blackfin, MSP430, RISC-V
                               and x86-64, with provenance for every claim
-docs/UPSTREAM-FINDINGS.md     the five findings as filed upstream, with
-                              reproducers, patches and the PR #1 comparison
+docs/UPSTREAM-FINDINGS.md     the findings, with reproducers, patches and the
+                              PR #1 comparison
 ROADMAP.md                    the analysis this rewrite came from
 NOTICE.md                     upstream attribution and licences
 ```
@@ -440,9 +525,10 @@ NOTICE.md                     upstream attribution and licences
 ## Testing
 
 ```sh
-cargo test --release            # 143 tests
+cargo test --release            # 246 tests
 (cd go && go test ./...)        # 111 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
+./pi32v2ctl exec -n 150          # the emulator against the same C on this host
 ./pi32v2ctl fuzz -n 500         # differential fuzz
 ./pi32v2ctl sweep               # 4.29G encodings, GPU against CPU
 ./pi32v2ctl gaps                # the specification against llvm-mc
@@ -456,6 +542,9 @@ Tests worth knowing about, because they encode things that were wrong at some po
 - `decode_picks_a_length_the_classifier_saw` — the sweep's classifier must predict the real decoder's width on every encoding, tiebreaks included.
 - `neon_and_scalar_matchers_agree_over_every_bucket` — all 65,536 halfwords.
 - `TestSpecDefectsAreNotAppliedAgainstGhidra` — the defect registry must never excuse a `pi32d`-versus-Ghidra difference.
+- `no_bucket_puts_a_form_after_one_it_specializes` — SLEIGH's real pattern ranking, as an invariant over the generated buckets rather than a property of the sort that produced them.
+- `the_override_agrees_with_the_specification_except_where_listed` — every encoding of the measured grids *and* all five register-list rows, run both through the specification's p-code and through the extension layer, over operands that reach both outcomes of every comparison. Any form that differs must be named in `DEFECTS`; its companion requires each named form to actually differ at its own witness, so neither list can be padded.
+- `the_rets_lists_mirror_each_other` — `push {rets, …}` then `pop {rets, …}`, every nibble of both rows, must restore what it saved. The specification's order rotates them.
 - `extensions_never_change_a_specification_decode` — all 65,536 halfword-0 values against four fillers: wherever the specification has an answer, adding the derived forms must not change it. Its companion requires them to fire *somewhere*, so it cannot pass by the table being empty.
 - `TestAWrongExpandedImmediateIsStillRejected` and `TestAWrongCountFieldIsStillRejected` — synthetic instruction sets that are non-linear in a way no rule here describes, including one that follows the specification's own mistaken `packedimm12` selector. The derivation must reject them, or its verification gate is decorative.
 - `TestTheTwoStatementsOfTheRuleAgree` — the expanded immediate stated twice, once as arithmetic and once as a table of bit positions, checked against each other over all 65,536 halfwords. The Rust twin is pinned to the same measured values, so the two implementations cannot drift apart.
@@ -465,6 +554,8 @@ Tests worth knowing about, because they encode things that were wrong at some po
 
 Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most time:
 
+- **SLEIGH does not rank patterns by how many bits they constrain.** It ranks them by *specialization* — a partial order — and leaves unrelated patterns in source order. Counting bits invents an order where there is none and inverts it where the more specific pattern happens to constrain fewer, which is how a conditional branch came to disassemble as a load for 422 encodings. Two traps inside the fix: insertion sort is not a topological sort, and the instruction group is part of the pattern.
+- **A push and its pop have to be read as a pair.** `pushreg` pre-decrements, `popreg` post-increments, so their orders must be opposite for a frame to round-trip, and each constructor read on its own looks fine either way. The test that catches it is a round trip with distinct values in every register — the first attempt here read as an identity because both registers held the same uninitialised poison.
 - **`git rev-parse HEAD` in a directory that is not a checkout walks up** and cheerfully reports an enclosing repository's commit. This made an unverified Ghidra module look verified; the check now hashes file contents.
 - **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first — and if you reassemble them with `.byte`, the result lands at address 0, so every `call` and `goto` resolves against 0 and no target means anything. Fine for a boundary comparison, useless for *reading* firmware; place the window at its real load address with a linker script instead.
 - **A compressed firmware member answers a string search with silence**, which is indistinguishable from the string being absent. JieLi marks them with flags bit `0x40`. This one produced a confidently wrong published conclusion before it was caught: enumerate members, check the flag, search the decoded form.

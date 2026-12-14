@@ -396,8 +396,8 @@ things, not two —
 | | what fuzzing reached | what the exhaustive measurement found |
 |---|---|---|
 | decoder disagreement — a bug here | 3, all fixed | 0 remaining |
-| specification coverage gap — the spec has no form | 58 opcodes | **6,249 opcodes**, 35,703 probes |
-| specification over-match — the spec claims a shorter instruction | 1, at halfword `0xff0c` | **2,000 opcodes**, 11,003 encodings; 16 of them read a 6-byte branch as a 4-byte `or` |
+| specification coverage gap — the spec has no form | 58 opcodes | **6,277 opcodes**, 35,871 probes |
+| specification over-match — the spec claims a shorter instruction | 1, at halfword `0xff0c` | **1,972 opcodes**, 10,835 encodings; 16 of them read a 6-byte branch as a 4-byte `or` |
 | specification wrong value — right form, wrong constant | not reached | `packedimm12`, two of its four selectors |
 
 The right-hand column is the one to quote, and the gap between the columns is
@@ -416,9 +416,10 @@ upstream; see [docs/UPSTREAM-FINDINGS.md](docs/UPSTREAM-FINDINGS.md).
 
 ### Phases beyond the plan
 
-Four pieces of work came after the nine phases, each because the one before it
-raised a question it could not answer. The last of them reverses a decision this
-plan made explicitly, which is the most interesting kind.
+Five pieces of work came after the nine phases, each because the one before it
+raised a question it could not answer. The fourth of them reverses a decision
+this plan made explicitly, which is the most interesting kind, and the fifth is
+what that reversal was for.
 
 **The sweep answered more than it was scoped for.** Phase 5 was a coverage map.
 It also settled whether the specification determines every instruction width, or
@@ -432,14 +433,14 @@ having.
 The sweep asks what the specification says; it cannot ask whether that is
 *right*. Submitting the opcode space itself to `llvm-mc` and comparing verdicts
 encoding by encoding can, and it is what replaced the fuzz figures in §4 with
-measured ones. This is where the 6,249-opcode gap and the 16 wrong-length
+measured ones. This is where the 6,277-opcode gap and the 16 wrong-length
 opcodes came from.
 
-**The derived extension layer** (`pi32v2ctl derive`, unreleased). Knowing which
-6,249 opcodes the specification cannot decode invites reconstructing them, by
-probing the vendor assembler one encoding bit at a time. 3,671 forms, agreement
+**The derived extension layer** (`pi32v2ctl derive`, v0.3.0). Knowing which
+6,277 opcodes the specification cannot decode invites reconstructing them, by
+probing the vendor assembler one encoding bit at a time. 3,918 forms, agreement
 over the whole opcode space going **88.10% → 97.17%** and the coverage gap
-from 6,249 opcodes to 16. The discipline that makes
+from 6,277 opcodes to 16. The discipline that makes
 it worth anything is that single-bit probing describes each bit in isolation,
 which is a complete description only if the bits are independent — so no form is
 accepted on the strength of its derivation. Each must reproduce the oracle's
@@ -465,11 +466,36 @@ The semantic expression type is deliberately *not* shared with the
 disassembly-action type, because actions are evaluated once at decode time over
 integers while semantics are evaluated at run time over machine state, and
 sharing the type is how a decode-time constant ends up read as a run-time
-register. Decoding is untouched, and the pure path re-measures at 88.0976% with
-35,703 gap probes, identical to before.
+register. Decoding is untouched, and the pure path re-measures at 88.0976%,
+identical to before.
+
+**An emulator, and the oracle nobody had** (`pi32emu` and `pi32v2ctl exec`,
+v0.3.0). Every measurement above compares *text*. A form can render the
+right mnemonic with the right operands at the right length and still describe
+the wrong operation, and no listing-versus-listing comparison will ever show
+it — which is exactly where the remaining defects turned out to live. The
+vendor ships no simulator and Ghidra cannot execute, so there is no oracle for
+semantics to buy. There is one to *build*: generate C, compile it twice — once
+with `clang --target=pi32v2` and once for this host — run every function both
+ways with the same arguments, and require the same answer. 1,804 programs over
+fourteen seeds, 24,812 calls compared, zero disagreements.
+
+That differential found seven defects in the specification, five of them
+invisible to a listing: the carry flag with no producer and no consumer, a
+four-byte bit test reading a mask where the hardware has a bit index, `jbe`
+rendering `<=` and executing `>=`, `je` zero-extending an immediate its `jne`
+sibling sign-extends, an inline `bitmask` splice 256× too high, five
+register-list rows each missing one of their two productions, and a pop that
+unwinds a frame in the order that scrambles it. It also found one defect in
+*this* repository that four earlier phases of text comparison had not — the
+form ranking, which sorted patterns by how many bits they constrain where
+SLEIGH orders them by specialization. Ghidra, run as the third opinion, is
+what separated those two cases, and it changed the verdict twice: once
+reclassifying a 358-encoding "upstream finding" as a local bug, once
+confirming 37 encodings as genuine specification holes.
 
 The plan's instinct in §2.2 — that the cross-check's value is in the *axis* it
-measures, RE'd-by-Quarkslab against the vendor's own tools — is what all four
+measures, RE'd-by-Quarkslab against the vendor's own tools — is what all five
 rest on. None of them would mean anything if the vendor assembler were not
 standing in for documentation that does not exist.
 

@@ -14,6 +14,28 @@ reproducers. **Filed** — see the status table below.
 | 4 — coverage gap | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7669532799), not an issue — PR #1 closes 94% of it |
 | 5 — unreachable parallel form | [issue #4](https://github.com/quarkslab/ghidra-jieli/issues/4) |
 | 6 — PR #1's two `iff` constructors are unreachable | [comment on PR #1](https://github.com/quarkslab/ghidra-jieli/pull/1#issuecomment-7671536475) |
+| 1c — the inline `bitmask` splice, the same defect in a third place | not yet filed |
+| 7 — the carry flag is never produced, and `addc`/`subc` never read it | not yet filed |
+| 8 — the four-byte bit test reads a mask where the hardware has a bit index | not yet filed |
+| 9 — `jbe` renders `<=` and executes `>=` | not yet filed |
+| 10 — `je` zero-extends an immediate its `jne` sibling sign-extends | not yet filed |
+| 11 — every register-list row is missing one of its two productions | not yet filed |
+| 12 — the `…reglist4` pop unwinds a frame in the order that scrambles it | not yet filed |
+
+Findings 1c and 7 to 12 came out of building an emulator rather than a
+disassembler. Five of the seven are invisible to a listing — the mnemonic is
+right, the length is right, and only the *meaning* is wrong — so comparing text
+against `llvm-mc` could never have found them. What found them was running
+compiled C in `pi32emu` and on this host and requiring the same answer; see
+[../README.md](../README.md).
+
+One thing this round did *not* produce is a finding. The compare-and-branch
+family at `ins0712` 48..=61 looked for a while like a 358-encoding
+mis-decode, until `verify -with-ghidra` showed Ghidra reading every one of
+them correctly: the bug was this repository's form ranking, which sorted
+patterns by how many bits they constrain where SLEIGH orders them by
+specialization and leaves unrelated patterns in source order. That is fixed
+here, not upstream, which is what the standard below is for.
 
 Each was found by comparing the specification's decode against the vendor's own
 assembler, `llvm-mc` from `pi32v2-23.1.7-3`, which is the closest thing to
@@ -49,9 +71,17 @@ Measured by extracting PR #1's branch (`4ceefa9`) into the same IR, rebuilding
 | | `main` `e1bd070` | PR #1 `4ceefa9` |
 |---|---|---|
 | agrees with the vendor | 88.10% | **91.74%** |
-| coverage gap — vendor decodes, spec silent | 35,703 probes / **6,249** opcodes | 1,534 / **357** |
-| spec decodes, vendor rejects | 11,003 / 2,000 | 30,795 / **5,344** |
+| coverage gap — vendor decodes, spec silent | 35,871 probes / **6,277** opcodes | 1,534 / **357** |
+| spec decodes, vendor rejects | 10,835 / 1,972 | 30,795 / **5,344** |
 | width disagreement | 96 / **16** | 132 / **28** |
+
+The `main` column is a current measurement; the PR column was taken before
+this repository's form-ranking fix, which moved 28 opcodes out of `main`'s
+over-match column and into its gap column. The PR's own figures will have
+shifted by a comparable margin — the ranking bug affected which form won a
+match, not which encodings exist — so the comparison is sound at this
+resolution but the PR column should not be quoted to the last opcode without
+re-extracting the branch.
 
 Before trusting any of that, the PR's spec was installed into Ghidra and
 `verify -with-ghidra` run against it: 36/36 agreement on a compiled program with
@@ -65,7 +95,7 @@ How each finding stands against the PR:
 | 1, 1b — `packedimm12` | **untouched.** The PR does not modify any `packedimm12:` or `notpackedimm12:` production. |
 | 2 — `0xff__` width | **partly fixed, partly worsened.** 4 of the 16 are fixed (`0xff0a`, `0xff0c`, `0xff2c`, `0xff2d` — `0c ff 00 00 00 00` now reads `jg r0,#0x0,…` at 6 bytes, confirmed in Ghidra). 12 remain, and 16 new ones appear at `0xff40`–`0xff4f`, the same shape with `xor [r#+#], #` over `if (r# ?? r#) goto`. Net 16 → 28. |
 | 3 — double-word displacement | **already fixed, and the fix is right.** The PR arrives at the identical `imm11s` expression independently; with its spec compiled into Ghidra, Ghidra matches the vendor on every case including the signed boundary. What neither `main` nor the PR has is ten of the block's fourteen renderings — [issue #5](https://github.com/quarkslab/ghidra-jieli/issues/5). |
-| 4 — 6,249 missing opcodes | **94% closed.** 6,249 → 357 opcodes. Of the blocks my own derived layer had to work hardest for, the PR already specifies the register lists (`lmia`, `smia`, `smdb`, `push.c`, `pop`) and the vector compares (`simd_all16v_ddd` and siblings), both confirmed against the vendor in Ghidra. |
+| 4 — 6,277 missing opcodes | **94% closed.** 6,277 → 357 opcodes. Of the blocks my own derived layer had to work hardest for, the PR already specifies the register lists (`lmia`, `smia`, `smdb`, `push.c`, `pop`) and the vector compares (`simd_all16v_ddd` and siblings), both confirmed against the vendor in Ghidra. |
 | 5 — unreachable parallel form | **half fixed.** The PR removes the duplicate `delayslot(1)`, which is the second half of the finding. The form is still at `group=6`, so it is still unreachable. |
 | 6 — `iff` constructors | not applicable: finding 6 *is* a defect in the PR, and does not exist in `main`. |
 
@@ -141,6 +171,26 @@ wrong behaviour on purpose, because `--pure-sleigh` has to reproduce the
 specification bug and all. It must be updated in step with the pinned commit,
 and `go/internal/derive/packed.go` — which already models the measured hardware
 behaviour rather than the spec's — then agrees with it.
+
+### The missing selector is a hole in the decoder, not only in the constant
+
+Selector 2 having no production at all costs more than a wrong number. SLEIGH
+will not select a constructor whose subtable cannot produce anything, so every
+form that takes a `packedimm12` operand — twenty-nine of them, including
+`if`, `ifs`, `add`, `sub`, `mul`, `and`, `or` and `xor` — simply fails to
+decode at selector 2. `b0 ee 53 02` is an ordinary `ifs (rA <= #imm)` that
+`llvm-mc` reads as four bytes and the specification reads as nothing, so a
+linear sweep loses two bytes of alignment there and every boundary after it
+moves.
+
+`pi32d` therefore widens that one guard when the extension layer is on
+(`pi32v2-dis/src/lib.rs`, `packed_selector_2`): the length comes back, so the
+sweep stays aligned, while the printed constant still comes from the
+specification's own productions and so is still wrong in exactly the way this
+finding describes. `--pure-sleigh` keeps the hole, because that is what Ghidra
+does. `pi32emu` is unaffected either way: its semantics read
+`sub::packedimm12_vendor_value`, which matches the vendor at all sixteen
+selectors.
 
 ### 1b. `notpackedimm12` complements twice
 
@@ -328,15 +378,21 @@ evidence for the encodings and operand placement but says nothing about p-code
 
 ---
 
-## 4. 6,249 opcodes have no form at all
+## 4. 6,277 opcodes have no form at all
 
 **Ghidra:** ✅ by construction — the specification has no production, so Ghidra
 cannot decode them either
 **Severity:** instructions a compiler routinely emits are invisible
 
 Measured over all 65,536 halfword-0 values against six halfword-1 fillers: the
-vendor's assembler decodes 35,703 probes, across 6,249 distinct opcodes, for
+vendor's assembler decodes 35,871 probes, across 6,277 distinct opcodes, for
 which the specification has no form.
+
+(Filed as 6,249 opcodes / 35,703 probes. That measurement was taken before
+this repository's own form-ranking bug was fixed, and it undercounted: 28 of
+the register-list encodings in [finding 11](#11-every-register-list-row-is-missing-one-of-its-two-productions)
+were being matched by a form that should not have won, so they were counted as
+over-matches rather than as gaps.)
 
 These are not exotic. The largest families:
 
@@ -344,14 +400,14 @@ These are not exotic. The largest families:
 | ---: | --- | --- |
 | 512 | 2B | `r# = [r#++=r#]` and the store, halfword and byte variants |
 | 512 | 2B | `r# = [sp+#]` / `[sp+#] = r#` |
-| 96 | 4B | `[r#+#] += #`, `&=`, `^=` — read-modify-write on memory |
+| 96 each | 4B | `[r#+#] += #` and `[r#+#] &= #`; 64 for `^=` — read-modify-write on memory |
 | 64 | 4B | `r11_r10 = r# *\|*\|*\|* #` — multiply-accumulate into a pair |
 
 Post-increment-indexed and stack-relative loads and stores are among the most
 common instructions a compiler emits.
 
 Full measurement and method: [`docs/SPEC-COVERAGE.md`](SPEC-COVERAGE.md).
-Reconstructed forms for 6,233 of them, each verified against the vendor
+Reconstructed forms for all but 16 of them, each verified against the vendor
 assembler, are in
 [`crates/pi32v2-isa/extensions/derived.ext`](../crates/pi32v2-isa/extensions/derived.ext) —
 offered as evidence of what is missing, not as a patch, since they are measured
@@ -436,6 +492,358 @@ The `==` block has no such split: `10 e8 80 00` is `iff (r0 == r0) {`. So the
 form cannot express "anything but zero", which is why `derive` rejects the
 block rather than guessing — see
 [SPEC-COVERAGE.md](SPEC-COVERAGE.md#the-one-cube-that-cannot-be-split).
+
+---
+
+## 7. The carry flag is never produced, and `addc`/`subc` never read it
+
+**File:** `data/languages/pi32v2_ins_arithops.sinc`, lines 159 and 240, plus
+every `add` and `sub` production in the same file
+**Ghidra:** ✅ follows directly from the p-code — the bodies are byte-identical
+to `add` and `sub`, and no production in the language writes `psr[1,1]`
+**Severity:** every 64-bit addition and subtraction in decompiled output is
+wrong in its high word, with nothing to indicate it
+
+The specification knows where the carry lives. `clc` and `stc`
+(`pi32v2_ins_extra.sinc:781` and `:790`) write `psr[1,1] = 0` and
+`psr[1,1] = 1`, and those are the only two forms in the whole language that
+mention the bit. Nothing sets it, and nothing reads it.
+
+So `addc` and `subc` are `add` and `sub`:
+
+```
+pi32v2_ins_arithops.sinc:150   add    eregA = eregB + eregC;
+pi32v2_ins_arithops.sinc:159   addc   eregA = eregB + eregC;     <- identical
+pi32v2_ins_arithops.sinc:231   sub    eregA = eregB - eregC;
+pi32v2_ins_arithops.sinc:240   subc   eregA = eregB - eregC;     <- identical
+```
+
+The vendor names the missing operand in the disassembly itself. At halfword 0
+`0xe0b8`, with `eregA=r2`, `eregC=r1`, `eregB=r0`:
+
+| encoding | `llvm-mc` | specification |
+|---|---|---|
+| `b8 e0 00 21` | `r2 = r0 + r1 + c` | `addc r2, r0, r1` |
+| `b8 e0 02 21` | `r2 = r0 - r1 - !c` | `subc r2, r0, r1` |
+
+`- !c` also settles the convention: the flag is *no borrow*, so a borrow-free
+subtraction must leave 1 for a multi-word chain to work.
+
+This is not a corner. `clang --target=pi32v2` lowers every 64-bit addition to a
+word-wide `add` followed by an `addc`, so `long long` arithmetic is wrong by
+the carry out of the low word in any decompilation:
+
+```c
+unsigned long long f(unsigned long long a, unsigned c) { return a + c; }
+```
+
+```
+    add  r0, r1, r0
+    addc r2, r2, r2      <- r2 is zero here; its whole job is to receive the carry
+    add  r1, r2, r1
+```
+
+Reading the specification's p-code, `r2` stays zero and the high word never
+increments. `pi32v2ctl exec` reports it as six disagreements in forty generated
+programs before the fix and none after.
+
+**Suggested fix.** Give the carry a producer and two consumers. The producer is
+the larger part: every `add` and `sub` whose destination is a word-wide
+register needs `psr[1,1] = carry(...)`, which is twenty-one productions in
+`pi32v2_ins_arithops.sinc`. This repository does it by generating the flag from
+the same p-code the body comes from — any form whose body is a single
+word-width add or subtract to a register gets a carry — rather than editing
+twenty-one bodies by hand; see `emit_carry` in `crates/pi32v2-isa/build.rs`.
+The consumers are `addc` and `subc`, which become
+`eregA = eregB + eregC + zext(psr[1,1])` and
+`eregA = eregB - eregC - zext(!psr[1,1])`.
+
+---
+
+## 8. The four-byte bit test reads a mask where the hardware has a bit index
+
+**File:** `data/languages/pi32v2_ins_progflow.sinc`, line 675
+**Ghidra:** ✅ follows from the p-code — the operand is the token field
+`imm2531`, used directly as a mask
+**Severity:** a branch that can never be taken; every `switch (x & 1)` compiled
+at `-O0` falls through to its `default`
+
+```
+jmnz: is group=7 & ins0412=133 & regA ; imm2531 & jaddr9e
+    { if ((regA & imm2531) != 0) goto jaddr9e; }
+```
+
+Three things are wrong with that one line. The vendor reads halfword-1 bits
+11..=15 as a five-bit **bit index**, not bits 9..=15 as a mask; it takes the
+*sense* from bit 9, so this is two instructions and not one; and bit 10, which
+the specification swallows into the mask, selects a different instruction
+altogether.
+
+| encoding | `llvm-mc` | specification |
+|---|---|---|
+| `50 e8 09 00` | `if ((r0 & 1) == 0) goto 18` | `jmnz r0, #0x0, 0x16` |
+| `50 e8 09 02` | `if ((r0 & 1) != 0) goto 18` | `jmnz r0, #0x1, 0x16` |
+| `50 e8 00 08` | `if ((r0 & 2) == 0) goto 0` | `jmnz r0, #0x4, 0x4` |
+| `50 e8 00 80` | `if ((r0 & 65536) == 0) goto 0` | `jmnz r0, #0x40, 0x4` |
+| `50 e8 00 04` | `ifs2ns goto 0 (c)` | `jmnz r0, #0x2, 0x4` |
+
+The masks 1, 2, 4, 16, 256 and 65536 for bit-index fields 0, 1, 2, 4, 8 and 16
+are what identify the field as an index; a mask field would print 1, 2, 4, 16,
+256 for *consecutive* values, not for powers of two.
+
+The damage is that the specification's reading is not merely a different
+number: `imm2531` is zero for the encodings the compiler actually emits, and
+`(regA & 0) != 0` is false for every input, so the branch is dead. `clang
+--target=pi32v2 -O0` emits `50 e8 09 00` for `switch (a & 1)`, which then
+always reaches `default`.
+
+The target is the one part that is right — `jaddr9e`, bits 0..=8 signed and
+doubled, agrees with the vendor at every offset tested.
+
+Measured over all 65536 halfword-1 values at `0xe850`: 33758 decode. Of the
+eight neighbouring rows with bit 2 of `ins0411` set, none is another bit test —
+`0xe950` is a register-list pop, `0xea50` a store, `0xee50` a byte load — so
+this is one opcode, not a grid, and one constructor pair is the whole fix.
+
+**Suggested fix.** Replace the `imm2531` operand with a bit-index field over
+bits 11..=15, split the constructor on bit 9 for the two senses, and constrain
+bit 10 clear so the `ifs2ns` encoding is left for a form of its own.
+
+---
+
+## 1c. The inline `bitmask` splices the payload one byte too high
+
+**File:** `data/languages/pi32v2_ins_move.sinc`, line 109
+**Ghidra:** ✅ `60 e0 04 31` reads `mov r3,#0x4000400`
+**Severity:** every constant this form loads is 256 times too large
+
+Finding 1 is about `packedimm12`. This is the same mistake in a form that does
+not use `packedimm12`: `mov eregA, #bitmask` builds its constant inline.
+
+```
+mov: is group=7 & ins0011=96 ; imm2425=1 & imm2627=0 & eregA & imm1623
+    [ bitmask = (imm1623 << 24) | (imm1623 << 8); ]
+    { eregA = bitmask; }
+```
+
+The vendor splices at 16 and 0, not at 24 and 8:
+
+| encoding | `llvm-mc` | specification |
+|---|---|---|
+| `60 e0 04 31` | `r3 = 0x40004` | `mov r3, #0x4000400` |
+| `60 e0 01 31` | `r3 = 0x10001` | `mov r3, #0x1000100` |
+| `60 e0 ff 31` | `r3 = 0xff00ff` | `mov r3, #0xff00ff00` |
+
+Swept over all four `imm2425` values against all four `imm2627` values with
+four payloads each — 64 encodings — exactly these four disagree, and the value
+the specification produces for `imm2425=1` is the one its `imm2425=2` sibling
+produces. That is finding 1's signature: a selector carrying its neighbour's
+value.
+
+`clang --target=pi32v2 -O1` reaches it compiling `(u64)c << 18`, which wants
+`0x00040004` and gets `0x04000400`.
+
+**Suggested fix.** `bitmask = (imm1623 << 16) | imm1623;`
+
+---
+
+## 9. `jbe` renders `<=` and executes `>=`
+
+**File:** `data/languages/pi32v2_ins_progflow.sinc`, line 237
+**Ghidra:** ✅ renders `jbe r0,0x22e,0x00000014`, which is right; the p-code is
+the problem
+**Severity:** a loop bounded above runs its branch inverted, and the listing
+gives no hint
+
+```
+jbe: is group=7 & ins0712=57 ; imm0406 & regA ; imm2531 & jaddr9e
+    { if (regA >= imm10) goto jaddr9e; }      <- a copy of jae's body, line 215
+```
+
+The display line says `jbe`, the vendor says `if (r0 <= 558) goto 16`, and the
+body says `>=`. Every input where the two differ — every input but equality —
+takes the wrong path.
+
+| encoding | `llvm-mc` | specification renders | specification executes |
+|---|---|---|---|
+| `c0 fc 08 5c` | `if (r0 <= 558) goto 16` | `jbe r0, 0x22e, 0x14` | `r0 >= 558` |
+
+**Suggested fix.** `if (regA <= imm10) goto jaddr9e;`
+
+---
+
+## 10. `je` zero-extends an immediate its `jne` sibling sign-extends
+
+**File:** `data/languages/pi32v2_ins_progflow.sinc`, line 190
+**Ghidra:** ✅ `40 f8 08 5c` reads `je r0,0x22e,0x00000014`
+**Severity:** every comparison against a negative constant tests a different
+constant — 64 of the 128 encodings in the row
+
+Line 190 takes `imm0406` where line 251's `jne` takes `imm0406s`:
+
+```
+pi32v2_ins_progflow.sinc:190   je   ... imm0406  & regA ... { if (regA == imm10)  ... }
+pi32v2_ins_progflow.sinc:251   jne  ... imm0406s & regA ... { if (regA != imm10s) ... }
+```
+
+`imm10` is the ten-bit field whose high three bits are `imm0406` and whose low
+seven are `imm2531`. Sign-extended it covers -512..511; zero-extended, 0..1023.
+
+| encoding | `llvm-mc` | specification |
+|---|---|---|
+| `40 f8 08 5c` | `if (r0 == -466) goto 16` | `je r0, 0x22e, …` — 558 |
+| `c0 f8 08 5c` | `if (r0 != -466) goto 16` | `jne r0, #-0x1d2, …` — -466 ✓ |
+
+Swept over all fourteen rows of the family with `imm0406` 2, 4 and 7: the four
+unsigned inequalities (`jae`, `jb`, `ja`, `jbe`) print 302, 558 and 942 and the
+six signed and equality rows print 302, -466 and -82. So the sign line the
+vendor draws is "equality and signed comparisons sign-extend", and `jne`,
+`jge`, `jl`, `jg` and `jle` all follow it. `je` alone does not.
+
+`if (a == -1504)` in a generated C program is what found it.
+
+**Suggested fix.** `imm0406s`, matching line 251.
+
+---
+
+## 11. Every register-list row is missing one of its two productions
+
+**File:** `data/languages/pi32v2_ins_stack.sinc`, lines 229, 242, 265, 276 and 288
+**Ghidra:** ✅ decodes nothing at all for the 37 encodings — confirmed
+instruction by instruction with `pi32v2ctl verify -with-ghidra`
+**Severity:** `clang --target=pi32v2` opens any function that uses r4 upwards
+with one of these, so a prologue and its epilogue are simply absent from a
+listing
+
+The register lists come in two shapes, driven by the `counter` context field:
+`…reglist3` counts from `counter` up to r3 and needs `counter <= 3`;
+`…reglist4` counts from r4 up to `counter` and needs `counter >= 4`. Each row
+of the table needs both, because `counter` is the instruction's low nibble and
+spans 0..15. **No row has both.**
+
+```text
+ins0412  row     production                       nibbles with no derivation
+  67     0x43_   popreglist4 (+ rets)             0..=3     (4 encodings)
+  68     0x44_   popreglist3                      4..=15   (12 encodings)
+  69     0x45_   popreglist4 (via poppcregs)      0..=3     (4 encodings)
+  70     0x46_   pushreglist3, and only for a     0, 4..=15 (13 encodings)
+                 non-zero nibble
+  71     0x47_   pushreglist4 (via pshretsregs)   0..=3     (4 encodings)
+```
+
+`66 04` is the witness and the reason this matters: `llvm-mc` reads it
+`[--sp] = {r6-r4}`, it is what `-O1` emits to save r4, r5 and r6, and Ghidra
+produces no instruction there. Its matching epilogue `46 04` — `{r6-r4} =
+[sp++]` — is equally absent. A function whose prologue and epilogue are both
+missing from the listing is not a small gap.
+
+Row `0x46_` has a second, separate cause. Its one production carries
+`ins0003 > 0`:
+
+```
+push: is group=0 & ins0412=70 & ins0003 > 0  [ counter = ins0003 & 15; ]
+    { mult_addr = sp; build pushreglist3; sp = mult_addr; }
+```
+
+so nibble 0 — `[--sp] = {r3-r0}`, pushing the whole low half — falls through
+it as well, while its `pop` twin at `ins0412=68` has no such bound and decodes
+nibble 0 fine. Nothing in the encoding distinguishes the two; the bound looks
+like a guard written for a `counter` that cannot be zero, which `counter` can.
+
+The machinery is already in the file; only the second constructor of each pair
+is missing. Row `0x43_` shows the shape:
+
+```
+pop: is group=0 & ins0412=67 & ins0003 >= 4  [ counter = ins0003 & 15; ]
+    { mult_addr = sp; popreg(rets); build popreglist4; sp = mult_addr; }
+```
+
+**Suggested fix.** Five constructors, each a copy of its sibling with the
+other list and the complementary `ins0003` range: `ins0412=67 & ins0003 <= 3`
+building `popreglist3`, `ins0412=68 & ins0003 >= 4` building `popreglist4`,
+`ins0412=69 & ins0003 <= 3` building `popreglist3` plus `popreg(pc)`,
+`ins0412=70 & ins0003 >= 4` building `pushreglist4`, and
+`ins0412=71 & ins0003 <= 3` building `pushreglist3` plus `pushreg(rets)`. The
+existing productions then need `ins0003` bounded the other way, or they will
+claim the new nibbles too — and `ins0412=70`'s `ins0003 > 0` wants to become
+`ins0003 <= 3`, which is the bound it was presumably reaching for.
+
+Fixing the decode leaves [finding 12](#12-pop-rets-reads-rets-from-the-wrong-end-of-the-frame) —
+row `0x43_` restores the wrong registers even where it does decode.
+
+---
+
+## 12. The `…reglist4` pop unwinds a frame in the order that scrambles it
+
+**File:** `data/languages/pi32v2_ins_stack.sinc`, lines 127 and 229
+**Ghidra:** ✅ same p-code — both are direct readings of a constructor body,
+and `pi32emu --faithful` reproduces both
+**Severity:** a function prologue and epilogue pair that does not restore the
+registers it saved. `pop {pc, r4-rX}` — the epilogue `clang --target=pi32v2
+-O1` emits for any function that uses r4 upwards — is affected
+
+`pushreg` pre-decrements `mult_addr` and stores; `popreg` loads and
+post-increments. So within one frame the register a push stores *first* lands
+at the **highest** address, and the pop that mirrors it must read that
+register **last**. Three of the four list recursions obey that. One does not,
+and one row obeys it for the list but not for the extra register it pops
+alongside.
+
+### a. `poprl4` recurses the same way `pshrl4` does
+
+```
+pshrl4: ... is counter > 4 ... { build rlpshreg; build pshrl4; }   # line 121
+poprl4: ... is counter > 4 ... { build rlpopreg; build poprl4; }   # line 127
+```
+
+Both build the *current* register first and then recurse toward r4. For the
+push that is right: with `counter = 6`, r6 is stored first and ends highest,
+r4 last and lowest. For the pop it is backwards: r6 is read first, from the
+**lowest** address — the slot r4 was stored in.
+
+`poprl3` and `pshrl3`, the other pair, do mirror. `poprl3` builds the current
+register first and `pshrl3` recurses first, so both put the lowest-numbered
+register at the lowest address. `poprl4` is the only list in the file whose
+layout disagrees with its own push.
+
+### b. Row `0x43_` pops `rets` from the low end too
+
+The specification's `poppcregs` gets the extra register right:
+
+```
+poppcregs: ... { build popreglist4; popreg(pc); }
+```
+
+Row `0x43_` is written the other way round:
+
+```
+pop: is group=0 & ins0412=67 & ins0003 >= 4  [ counter = ins0003 & 15; ]
+    { mult_addr = sp; popreg(rets); build popreglist4; sp = mult_addr; }
+```
+
+`popreg(rets)` runs before the list, so `rets` is read from the lowest
+address — which is where `push {rets, …}` at line 288 put r4. 12 encodings.
+
+Measured with `75 04` then `35 04` (`[--sp] = {rets, r5, r4}` and
+`{rets, r5, r4} = [sp++]`), starting from r4 = 0x11, r5 = 0x22,
+rets = 0xdead0000:
+
+| | r4 | r5 | rets |
+| --- | --- | --- | --- |
+| before | `0x11` | `0x22` | `0xdead0000` |
+| after the pair, `pi32emu --faithful` | `0x22` | `0xdead0000` | `0x11` |
+| after the pair, vendor reading | `0x11` | `0x22` | `0xdead0000` |
+
+A three-way rotation, which is what reading an N+1-word frame off by one word
+produces. With (a) fixed and (b) left alone the rotation stays, just in the
+other direction; both are needed.
+
+**Suggested fix.** In `poprl4`, recurse before building: `{ build poprl4;
+build rlpopreg; }`, the mirror of `pshrl4`. In row `0x43_`, move
+`popreg(rets)` after `build popreglist4`, matching `poppcregs`. The same order
+then has to be used for the `ins0003 <= 3` constructor
+[finding 11](#11-every-register-list-row-is-missing-one-of-its-two-productions)
+asks for.
 
 ---
 

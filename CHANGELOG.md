@@ -2,18 +2,60 @@
 
 # Changelog
 
-## Unreleased
+## v0.3.0 — 2026-12-13
 
-Closes all but 16 opcodes of the specification's coverage gap by deriving the
-missing instruction forms from the vendor assembler and verifying every one of
-them. Agreement with the vendor over the whole opcode space goes from **88.10%
-to 97.17%**, and the gap itself from 35,703 probes across 6,249 opcodes to
+**Adds an emulator.** `pi32emu` runs pi32v2 code, with semantics generated from
+the specification's own p-code — the same SLEIGH bodies Ghidra's decompiler
+reads — so the emulator and the disassembler are two views of one extracted IR
+rather than two independent readings of an undocumented ISA. `pi32v2ctl exec`
+checks it the only way an emulator can be checked: generate C, compile it for
+pi32v2 and for this host, run every function both ways with the same arguments,
+and require the same answer.
+
+That differential found seven defects in the specification — five of them
+invisible to a listing, because the mnemonic and the length are right and only
+the *meaning* is wrong — and one in this repository's own decoder that no
+amount of text comparison had found. Details under **Found upstream** and
+**Fixed** below.
+
+Also closes all but 16 opcodes of the specification's coverage gap by deriving
+the missing instruction forms from the vendor assembler and verifying every one
+of them. Agreement with the vendor over the whole opcode space goes from **88.10%
+to 97.17%**, and the gap itself from 35,871 probes across 6,277 opcodes to
 **48 across 16**. The stricter claim, and the one worth quoting: over those
 same 393,216 probes, no derived form renders an encoding differently from the
 vendor. What remains besides those 16 is the specification's own width
 disagreements and over-matches, which no derived form can reach.
 
 ### Added
+
+- **`pi32emu`, an emulator**
+  ([`crates/pi32v2-emu`](crates/pi32v2-emu), [`crates/pi32v2-emu-cli`](crates/pi32v2-emu-cli))
+  — loads an ELF or a raw blob, runs it, and dumps registers, memory or a
+  per-instruction trace. The register space is the specification's own, at its
+  own offsets; so are the 2/4/6-byte widths, the conditional- and repeat-block
+  structures and the delay slots. The 21 `define pcodeop` userops have no
+  bodies in the specification, so they are surfaced by name instead of guessed
+  at, and an instruction the derived extension layer renders but nothing can
+  execute traps as `no semantics` with its text rather than running something
+  plausible.
+
+  The semantics are *generated*, not written. `sleigh-mini` now parses the
+  p-code bodies and the register-space layout into the IR, and
+  `pi32v2-isa/build.rs` emits one `exec` arm per form from them. What is
+  hand-written is what SLEIGH expresses as recursion over context registers —
+  the register lists — and what the specification gets measurably wrong.
+
+- **`pi32v2ctl exec`, the semantic differential** — generates C, compiles it
+  with `clang --target=pi32v2` and for this host, runs each function in
+  `pi32emu` and natively with the same arguments, and compares the results.
+  Both sides get `-fwrapv`: without it the generated programs overflow signed
+  arithmetic, `(r * c) / c` folds to `r` under one optimiser and not the
+  other, and the tool reports a disagreement that is nobody's bug. A 64-bit
+  division runtime is compiled in, because a missing `__udivdi3` costs every
+  probe in the translation unit rather than the one that needed it, and the
+  device's mmio window is mapped with `pi32emu --map` so a store to it is a
+  store and not a fault.
 
 - **An encoding diagram** ([`docs/img/`](docs/img/), shown in the README) —
   the halfword layout, the prefix-to-group dispatch and one real instruction
@@ -68,8 +110,8 @@ disagreements and over-matches, which no derived form can reach.
   pi32v2 does not always lay an operand out contiguously — the rotate count in
   `r_r <>= n` is six bits split across halfword 1 bits 0..3 and 8..9.
 
-  3,671 forms, covering 6,235 of the 6,251 opcodes the specification cannot
-  fully decode and 119,950 of the 120,222 (halfword 0, filler) probes it
+  3,918 forms, covering 6,758 of the 6,774 opcodes the specification cannot
+  fully decode and 386,200 of the 386,662 (halfword 0, filler) probes it
   fails.
 
 - **A register-list operand model.** `{r15, r13, r5-r0} = [r0++]` holds a
@@ -102,6 +144,40 @@ disagreements and over-matches, which no derived form can reach.
   `-pure=false` measures `pi32d` as shipped.
 
 ### Fixed
+
+- **Forms were ranked by how many bits they constrain, where SLEIGH ranks them
+  by *specialization*.** Bit count is a total order and specialization is only
+  a partial one: pattern A beats pattern B when A constrains every bit B does
+  to the same value and at least one more, and two patterns that constrain
+  disjoint bits are not ordered at all — SLEIGH leaves those in source order.
+  Counting bits invents an order between unrelated patterns, and gets it wrong
+  whenever the more specific pattern happens to constrain fewer bits.
+
+  The cost was 422 of the 1,792 compare-and-branch encodings at `ins0712`
+  48..=61: `jmz` constrains 12 bits and the general `ldw` form it has to beat
+  constrains 13, so `jmz` lost and a conditional branch disassembled as a load.
+  This looked for a while like a 358-encoding upstream mis-decode — until
+  `verify -with-ghidra` showed Ghidra reading every one of them correctly,
+  which is what makes it a bug here rather than upstream. The whole
+  extension-layer workaround built for it was removed.
+
+  The ranking is now a stable topological sort (Kahn's algorithm, earliest
+  defined among the forms with no remaining predecessor) over the
+  specialization relation. Two traps inside that, both hit on the way:
+  insertion sort is not a topological sort — "insert each form before the
+  first one it specializes" fixes the direct pair and reorders an unrelated
+  third — and the group is part of the pattern, so a `specializes` that
+  ignores it invents edges across groups and delays `jb` past `ldw`. See
+  [docs/GOTCHAS.md](docs/GOTCHAS.md). The blast radius was measured before the
+  change rather than after: 29 of 4,041 random encodings moved, all in one
+  family, and a 2,827-row Ghidra regression after it shows 7 cosmetic
+  pre-existing mismatches and 0 substantive.
+
+- **`pi32v2ctl exec` compiled the host side with signed overflow left
+  undefined.** The generated C does arithmetic on random inputs, so a program
+  that overflows a signed `int` is comparing two compilers rather than a
+  compiler and an emulator. Both sides now get `-fwrapv`.
+  `arith2([32 -2147483648])` is the case that forced it.
 
 - **`derive` searched too narrow a slice of halfword 1 to find whole
   addressing modes.** It shared `gaps`' six fillers, which reach halfword 1's
@@ -157,7 +233,7 @@ disagreements and over-matches, which no derived form can reach.
   `derive` now iterates: after each pass it re-derives from the probes the
   accepted forms miss, from a base inside the part that was left out. Probes
   whose opcode has no form at all are excluded, since re-deriving those would
-  reject them again for the same reason. Four passes settle the whole space.
+  reject them again for the same reason. Five passes settle the whole space.
   This also picked up `iff (rX != rY)`, which the previous entry recorded as
   the one form in the space that was not derivable: a second pass starting from
   a different filler splits the shared cube that the first could not.
@@ -180,24 +256,36 @@ disagreements and over-matches, which no derived form can reach.
 
 ### Measured
 
-Over all 65,536 halfword-0 values against six halfword-1 fillers:
+The emulator against the vendor's own compiler, over fourteen seeds:
+
+| | |
+| --- | ---: |
+| programs built for both targets | 1,804 |
+| calls compared | 24,812 |
+| calls that trapped | 10 |
+| semantic disagreements | **0** |
+
+Decoding, over all 65,536 halfword-0 values against six halfword-1 fillers:
 
 | | specification alone | pi32d as shipped |
 | --- | ---: | ---: |
 | agree | 346,414 (88.10%) | 382,069 (97.17%) |
 | width disagree | 96 / 16 opcodes | 96 / 16 opcodes |
-| gap | 35,703 / 6,249 opcodes | **48 / 16 opcodes** |
-| over-match | 11,003 / 2,000 opcodes | 11,003 / 2,000 opcodes |
+| gap | 35,871 / 6,277 opcodes | **48 / 16 opcodes** |
+| over-match | 10,835 / 1,972 opcodes | 11,003 / 2,000 opcodes |
 
-The width disagreements and over-matches are untouched, necessarily: in both
-the specification *has* a form and decodes, just wrongly, so a derived form is
-never reached. Only the gap was ever a gap.
+The width disagreements are untouched, necessarily: there the specification
+*has* a form and decodes, just at the wrong length, so a derived form is never
+reached. Only the gap was ever a gap. The over-match column moves by 28
+opcodes, the parallel-prefixed register lists the widened-guard pass follows
+into group 0; see
+[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#results).
 
 Read the probe figure, not the opcode one. `derive` prints both:
 
 ```
-verified           3707 forms, covering 6235 of 6251 opcodes (99.7%)
-                         and 119950 of 120222 probes (99.8%), in 4 pass(es)
+verified           3954 forms, covering 6758 of 6774 opcodes (99.8%)
+                         and 386200 of 386662 probes (99.9%), in 5 pass(es)
 ```
 
 An opcode counts as covered once any form matches its halfword 0; a probe
@@ -222,7 +310,7 @@ five-bit block count is *non-zero* — five cubes, not one, and a form is a mask
 and a value over bits. See
 [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md#the-one-cube-that-cannot-be-split).
 
-More forms were attempted (3,707 verified) than are written (3,671): once the
+More forms were attempted (3,954 verified) than are written (3,918): once the
 bitmap halfword is free, every candidate for one list instruction derives the
 identical form, so the table is deduplicated on everything but the evidence.
 
@@ -246,6 +334,52 @@ identical form, so the table is deduplicated on everything but the evidence.
   This was found by the derivation failing: the expanded immediate was the one
   thing in the ISA that would not fit a linear field model, and reading the
   specification's own definition of it did not match the hardware either.
+
+- **The same off-by-one-byte splice in a third place** (`pi32v2_ins_move.sinc:109`).
+  The inline `bitmask` action in `mov eregA, #bitmask` places the eight-bit
+  payload at bits 24 and 8 where the vendor places it at 16 and 0, so selector
+  1 produces selector 2's constant — a factor of 256 on every constant the
+  form loads. Witness `60 e0 04 31`: the specification says `#0x4000400`, the
+  vendor says `0x40004`. 4 of the 64 swept encodings disagree.
+
+- **The carry flag is never produced, and `addc`/`subc` never read it.** No
+  form in the specification writes a carry out, so `addc` and `subc` are
+  identical to `add` and `sub` and multi-word arithmetic silently loses the
+  chain. Witnesses `b8 e0 00 21` and `b8 e0 02 21`.
+
+- **The four-byte bit test reads a mask where the hardware has a bit index**
+  (`pi32v2_ins_progflow.sinc:675`). Witness `50 e8 09 00`: the specification
+  tests `r0 & 9`, the vendor tests bit 9.
+
+- **`jbe` renders `<=` and executes `>=`** (`pi32v2_ins_progflow.sinc:237`).
+  Its body is a copy of `jae`'s at line 215, so a loop bounded above reads
+  correctly and runs inverted — for every input but equality. Witness
+  `c0 fc 08 5c`.
+
+- **`je` zero-extends an immediate its `jne` sibling sign-extends**
+  (`pi32v2_ins_progflow.sinc:190`), reading the high three bits through
+  `imm0406` where line 251 reads `imm0406s`. 64 of the row's 128 encodings are
+  affected: every one with bit 9 of the immediate set. `if (a == -1504)` in a
+  generated program is what found it. Witness `40 f8 08 5c`.
+
+- **Every register-list row is missing one of its two productions**
+  (`pi32v2_ins_stack.sinc` 229, 242, 265, 276, 288). The list shape is chosen
+  by the instruction's low nibble — count down to r3, or up from r4 — and each
+  of the five rows specifies only one, so 37 encodings have no form at all and
+  Ghidra decodes nothing for any of them, confirmed instruction by instruction
+  with `verify -with-ghidra`. `clang --target=pi32v2 -O1` opens any function
+  that uses r4 upwards with one of these. Row `0x46_` adds a second cause: its
+  one production carries `ins0003 > 0`, so `[--sp] = {r3-r0}` falls through it
+  while its `pop` twin decodes.
+
+- **The `…reglist4` pop unwinds a frame in the order that scrambles it**
+  (`pi32v2_ins_stack.sinc` 127 and 229). `pshrl4` and `poprl4` recurse the
+  same way, so the register a push stores first — at the highest address — is
+  the one the pop reads first, from the lowest. Row `0x43_` repeats the
+  mistake for `rets`, which it pops before the list rather than after, where
+  the specification's own `poppcregs` pops `pc` after it. A prologue and
+  epilogue pair rotates its registers instead of restoring them; measured with
+  `75 04` then `35 04`.
 
 ### Fixed
 
@@ -284,10 +418,19 @@ Every form in `crates/pi32v2-isa/extensions/derived.ext` carries the encoding
 it was derived from, what the oracle said about that encoding, and how many
 random encodings its rendering was checked against.
 
-Verified unchanged on the pure path: 88.0976% agreement and 35,703 gap probes,
-matching the figures published for v0.2.0 exactly, and `llvm-objdump` and
+Verified unchanged on the pure path: 88.0976% agreement, matching the figure
+published for v0.2.0 exactly, and `llvm-objdump` and
 `pi32d` still agree on all 36 instruction boundaries of the cross-check
 sample.
+
+Where this was tested: the authoritative `cargo test --workspace` (246 tests),
+`cargo clippy -D warnings`, `gofmt`, `go vet` and `go test ./...` (111 tests)
+all ran on the project's Linux build host, the Go side inside a rootless
+`golang:1.25` container. Everything that cannot run there stayed on an Apple
+Silicon Mac and is marked as such: the `llvm-mc` oracle is a macOS-arm64 build
+of the vendor toolchain, Ghidra headless is installed locally for the third
+opinion, and the Metal sweep and the NEON paths are Apple-only by
+construction.
 
 ## v0.2.0 — 2026-12-12
 
