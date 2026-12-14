@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-fw-cli"
+description = "pi32fw — triage, map and recover code from pi32v2 firmware images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pi32v2-dis = { workspace = true }
+pi32v2-emu = { workspace = true }
+pi32v2-fw = { workspace = true }
+pi32v2-isa = { workspace = true }
+
+[[bin]]
+name = "pi32fw"
+path = "src/main.rs"

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BlueOak-1.0.0
+[package]
+name = "pi32v2-fw"
+description = "Firmware-image analysis for pi32v2: region triage, code recovery, call graphs and peripheral annotation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Same rule as the rest of the workspace: no runtime dependencies. The JSON
+# this crate emits is written by hand in `json.rs` — a serialiser for the six
+# shapes we emit is smaller than the dependency that would write them, and it
+# keeps `pi32fw` a single static binary with nothing to audit but this tree.
+[dependencies]
+pi32v2-dis = { workspace = true }
+pi32v2-emu = { workspace = true }
+pi32v2-isa = { workspace = true }

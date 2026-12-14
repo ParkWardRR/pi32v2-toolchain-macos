@@ -9,6 +9,13 @@ pi32v2-verify/
 # silently excluding them.
 !tests/corpus/*.bin
 
+# The same goes for the firmware-layer fixtures. These are vendor-compiled
+# output, committed because the tests that measure the region classifier and
+# the base inference against *real* pi32v2 code have to run in CI, where the
+# vendor toolchain is not installed. `samples/build-testdata.sh` regenerates
+# them and `testdata/MANIFEST` records what from.
+!crates/pi32v2-fw/testdata/*.bin
+
 # Rust
 /target/
 **/*.rs.bk
