@@ -156,13 +156,17 @@ impl Matches {
 
 /// The full match test, with no early exit and no length-versus-buffer check:
 /// a sweep has all six bytes by construction.
+///
+/// Guards are checked without the extension widening: the sweep describes the
+/// specification's own opcode space, and an encoding the extension layer
+/// rescues must still be counted as a hole in the specification.
 #[inline]
 fn form_matches(f: &FormDef, hw: &[u16; 3]) -> bool {
     hw[0] & f.masks[0] == f.values[0]
         && hw[1] & f.masks[1] == f.values[1]
         && hw[2] & f.masks[2] == f.values[2]
         && extras_hold(f, hw)
-        && guards_hold(f, hw)
+        && guards_hold(f, hw, false)
 }
 
 /// Counts forms whose verdict depends on halfword 2, and whose sweep result

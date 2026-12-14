@@ -25,18 +25,37 @@
     clippy::identity_op,
     clippy::erasing_op,
     clippy::unusual_byte_groupings,
-    clippy::double_parens
+    clippy::double_parens,
+    // A p-code body whose last statement is a transfer ends with an explicit
+    // `return`, and so does the arm that falls off the end of one. Which of
+    // the two a given form gets depends on the specification, not on the
+    // generator, so one of them is always redundant somewhere.
+    clippy::needless_return
 )]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/decode_tables.rs"));
 }
 
 pub use generated::{
-    ATTACH, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, BUCKETS, CAND_IDS, CAND_M0, CAND_SPANS, CAND_V0,
-    EXT_CAND_IDS, EXT_CAND_SPANS, EXT_FORMS, ExtField, ExtForm, ExtKind, ExtSlot, ExtSlotKind,
-    Extra, ExtraCmp, FORMS, FormDef, Guard, LEN_BY_HIGH_BYTE, LEN_RESOLVED_UNSOUND, LEN_SOUND,
-    SPEC_COMMIT, SPEC_SOURCES, SpecSource, render,
+    ATTACH, ATTACH_LOC, BUCKET_BITS, BUCKET_COUNT, BUCKET_LO, BUCKETS, CAND_IDS, CAND_M0,
+    CAND_SPANS, CAND_V0, EXT_CAND_IDS, EXT_CAND_SPANS, EXT_FORMS, ExtField, ExtForm, ExtKind,
+    ExtSlot, ExtSlotKind, Extra, ExtraCmp, FORMS, FormDef, Guard, LEN_BY_HIGH_BYTE,
+    LEN_RESOLVED_UNSOUND, LEN_SOUND, REGISTERS, SPEC_COMMIT, SPEC_SOURCES, SpecSource, render,
 };
+
+/// Execute a decoded form's semantics against a [`exec::Machine`].
+///
+/// Named `exec_form` here because `exec` is the module holding the runtime it
+/// calls into; `pi32v2_isa::exec_form(id, …)` and `pi32v2_isa::render(id, …)`
+/// are the two generated halves of the same table.
+pub use generated::exec as exec_form;
+
+/// The carry a decoded form's arithmetic leaves in `psr[1,1]`, read from the
+/// operands as they stand *before* its body runs.
+///
+/// `None` means the form has no carry to produce, which is not the same as
+/// producing a zero: a caller must leave the flag alone rather than clear it.
+pub use generated::{CARRY_FORMS, carry_out};
 
 pub mod ext;
 
@@ -138,7 +157,9 @@ pub const SREG: [&str; 16] = [
     "usp", "ssp", "sp", "pc",
 ];
 
+pub mod exec;
 pub mod export;
+pub mod semexec;
 pub mod sub;
 
 #[cfg(test)]
@@ -186,18 +207,39 @@ mod tests {
         }
     }
 
+    /// Within a bucket, a form must never follow one it specializes.
+    ///
+    /// This is the ordering the decoder depends on, and it is *not* ordering
+    /// by how many bits a form constrains: SLEIGH ranks patterns by
+    /// specialization, which is a partial order, and leaves unrelated
+    /// patterns in source order. `build.rs` reproduces that with a stable
+    /// topological sort; this checks the result, which is the only part the
+    /// decoder can see.
+    ///
+    /// A form specializes another when it constrains every bit the other
+    /// does, to the same values, and at least one more. Everything in one
+    /// bucket is in one group, so the group needs no separate test here.
     #[test]
-    fn buckets_are_ordered_most_specific_first() {
+    fn no_bucket_puts_a_form_after_one_it_specializes() {
+        let specializes = |a: &FormDef, b: &FormDef| {
+            if a.masks == b.masks && a.values == b.values {
+                return false;
+            }
+            (0..3).all(|t| {
+                a.masks[t] & b.masks[t] == b.masks[t] && a.values[t] & b.masks[t] == b.values[t]
+            })
+        };
         for (g, group) in BUCKETS.iter().enumerate() {
             for bucket in group.iter() {
-                let mut last = u16::MAX;
-                for &id in bucket.iter() {
-                    let s = FORMS[id as usize].specificity;
-                    assert!(
-                        s <= last,
-                        "group {g}: bucket not ordered by specificity ({s} after {last})"
-                    );
-                    last = s;
+                for (k, &later) in bucket.iter().enumerate() {
+                    for &earlier in &bucket[..k] {
+                        assert!(
+                            !specializes(&FORMS[later as usize], &FORMS[earlier as usize]),
+                            "group {g}: {} specializes {} but comes after it",
+                            FORMS[later as usize].src,
+                            FORMS[earlier as usize].src
+                        );
+                    }
                 }
             }
         }

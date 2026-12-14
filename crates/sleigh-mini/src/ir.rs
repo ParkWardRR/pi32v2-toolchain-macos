@@ -93,6 +93,25 @@ pub struct Attach {
     pub src: SrcRef,
 }
 
+/// One `define register offset=N size=M [ a b c ]` declaration.
+///
+/// A register is a window into a register space, not a slot in a list, and
+/// that is load-bearing: `r0_r1` is declared at the same offset as `r0` with
+/// twice the size, so writing the pair and reading the halves agree without
+/// anything being kept in sync. An emulator that modelled registers as named
+/// fields would have to special-case every pair in the ISA; one that models
+/// the space gets them all for nothing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegisterBlock {
+    /// Byte offset of the first register in the register space.
+    pub offset: u32,
+    /// Size of each register in bytes.
+    pub size: u8,
+    /// Names in order; an underscore means the slot is reserved and unnamed.
+    pub names: Vec<String>,
+    pub src: SrcRef,
+}
+
 /// Comparison used in a pattern constraint.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Cmp {
@@ -245,6 +264,10 @@ pub struct Isa {
     pub attaches: Vec<Attach>,
     pub forms: Vec<Form>,
     pub subtables: Vec<Subtable>,
+    /// The register space layout, in declaration order. Blocks may overlap:
+    /// see [RegisterBlock].
+    #[serde(default)]
+    pub registers: Vec<RegisterBlock>,
     /// `macro` definitions, in declaration order. Kept in the IR rather than
     /// expanded away so that a reader can see what a body was expanded from;
     /// the bodies in [Form::semantics] are already expanded.

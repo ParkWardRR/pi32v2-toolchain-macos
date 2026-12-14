@@ -297,14 +297,23 @@ fn decode_with(code: &[u8], addr: u32, extensions: bool) -> Option<Insn> {
         if hw[1] & f.masks[1] != f.values[1] || hw[2] & f.masks[2] != f.values[2] {
             continue;
         }
-        if !extras_hold(f, &hw) || !guards_hold(f, &hw) {
+        if !extras_hold(f, &hw) || !guards_hold(f, &hw, extensions) {
+            continue;
+        }
+        // Sixteen opcodes are matched by a specification form at the wrong
+        // *length*; see [`corrected_len`].
+        let len = match extensions {
+            true => corrected_len(hw0).unwrap_or(f.len),
+            false => f.len,
+        };
+        if (len as usize) > code.len() {
             continue;
         }
         let mut bytes = [0u8; 6];
-        bytes[..f.len as usize].copy_from_slice(&code[..f.len as usize]);
+        bytes[..len as usize].copy_from_slice(&code[..len as usize]);
         return Some(Insn {
             addr,
-            len: f.len,
+            len,
             form: Some(FormRef::Spec(id)),
             group,
             bytes,
@@ -335,6 +344,42 @@ fn decode_with(code: &[u8], addr: u32, extensions: bool) -> Option<Insn> {
                 addr,
                 len: f.len,
                 form: Some(FormRef::Ext(id as u16)),
+                group,
+                bytes,
+            });
+        }
+    }
+
+    // Last resort: the specification's own forms again, with the
+    // register-list counter guards widened. After the derived table, not
+    // before it — a derived form is verified against the vendor and renders
+    // correctly, where this recovers the length and the semantics but keeps a
+    // rendering the specification gets wrong. See [`counter_widened`].
+    if extensions {
+        let mut i = 0usize;
+        while i < count {
+            let Some(k) = match_hw0(start + i, count - i, hw0) else {
+                break;
+            };
+            i += k;
+            let id = CAND_IDS[start + i];
+            i += 1;
+            let f = &FORMS[id as usize];
+            if (f.len as usize) > code.len() {
+                continue;
+            }
+            if hw[1] & f.masks[1] != f.values[1] || hw[2] & f.masks[2] != f.values[2] {
+                continue;
+            }
+            if !extras_hold(f, &hw) || !counter_widened(f, &hw) {
+                continue;
+            }
+            let mut bytes = [0u8; 6];
+            bytes[..f.len as usize].copy_from_slice(&code[..f.len as usize]);
+            return Some(Insn {
+                addr,
+                len: f.len,
+                form: Some(FormRef::Spec(id)),
                 group,
                 bytes,
             });
@@ -431,8 +476,10 @@ unsafe fn match_hw0_neon(from: usize, len: usize, hw0: u16) -> Option<usize> {
 /// `packedimm12` operand has no valid production, where Ghidra correctly
 /// decodes nothing — and a spurious match does not produce one wrong line,
 /// it moves every boundary after it.
+///
+/// With `extensions`, one guard is widened; see [`packed_selector_2`].
 #[inline]
-pub(crate) fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
+pub(crate) fn guards_hold(f: &FormDef, hw: &[u16; 3], extensions: bool) -> bool {
     for g in f.guards {
         let mut ok = false;
         for (m, v) in g.alternatives {
@@ -441,11 +488,125 @@ pub(crate) fn guards_hold(f: &FormDef, hw: &[u16; 3]) -> bool {
                 break;
             }
         }
-        if !ok {
+        if !ok && !(extensions && packed_selector_2(g.name, hw)) {
             return false;
         }
     }
     true
+}
+
+/// The sixteen opcodes a specification form matches at the wrong length.
+///
+/// In the `0xff__` conditional-branch block, `or [eregA+offset],
+/// #packedimm12` matches as a four-byte instruction where the vendor reads a
+/// six-byte compare-and-branch. `pi32v2ctl gaps -deep 0xff0c` characterises
+/// it exhaustively: all sixteen disagree with the vendor for every one of the
+/// 65536 halfword-1 values, a million encodings with no agreement anywhere.
+/// It is filed upstream as finding 2 in `docs/UPSTREAM-FINDINGS.md`.
+///
+/// A wrong length is the expensive kind of wrong. It does not mangle one
+/// line, it shifts every byte after it, so the rest of the listing is
+/// plausible and fictional — and in `pi32v2-emu` the program simply resumes
+/// two bytes inside the next instruction. `clang --target=pi32v2 -O0` emits
+/// `0c ff` for `if (a <= 1107)`, so this is reached by ordinary C and not
+/// only by a sweep.
+///
+/// What is corrected here is the length alone. The *text* still comes from
+/// the specification's form, so a listing still prints `or [r0+0x30], …`
+/// where the vendor prints `ifs (r0 > 1107) goto …`; what it no longer does
+/// is lose the instructions after it. The semantics are not the
+/// specification's: `pi32v2_emu::semext::jump_grid` covers this whole grid
+/// from the vendor's reading, and it needs the third halfword, which only a
+/// six-byte decode supplies.
+///
+/// `decode_pure` is unaffected, because reproducing Ghidra means reproducing
+/// this too.
+#[inline]
+fn corrected_len(hw0: u16) -> Option<u8> {
+    match hw0 {
+        0xff04..=0xff07 | 0xff0a | 0xff0c | 0xff0e | 0xff0f => Some(6),
+        0xff24..=0xff27 | 0xff2c..=0xff2f => Some(6),
+        _ => None,
+    }
+}
+
+/// [`guards_hold`] with the register-list counter guards dropped.
+///
+/// Run only after every specification form has already been rejected, so this
+/// cannot change a decode the specification can make. What it recovers is the
+/// twenty-eight encodings in rows `0x44_`, `0x45_` and `0x46_` where the
+/// specification has a list-of-three production and the encoding asks for a
+/// list that starts at r4 — `[--sp] = {r6-r4}`, which `clang --target=pi32v2`
+/// emits in the prologue of any function that uses r4 upwards.
+///
+/// The specification has the machinery: `pushreglist4` and `popreglist4`
+/// exist, and rows `0x43_` and `0x47_` use them. Rows `0x44_`, `0x45_` and
+/// `0x46_` were simply not given the second production, so Ghidra decodes
+/// nothing there and `pi32v2ctl verify -with-ghidra` confirms it. Filed
+/// upstream.
+///
+/// This pass runs *after* the derived table, so in a build with
+/// `extensions/derived.ext` present these encodings are normally rendered by a
+/// derived form, which was verified against the vendor and prints the right
+/// list. What this is for is the case where that form is absent: it recovers
+/// the length and lets `pi32v2_emu::semext::stack_list` supply the right
+/// register set, at the cost of a rendering the specification gets wrong —
+/// the list-of-three production clamps at r3 and prints `push {r3}` for all
+/// twelve. The same trade as [`packed_selector_2`], and for the same reason:
+/// a lost length costs every instruction after it, a wrong operand costs one
+/// line.
+#[inline]
+fn counter_widened(f: &FormDef, hw: &[u16; 3]) -> bool {
+    for g in f.guards {
+        if g.name.starts_with("counter:") {
+            continue;
+        }
+        let mut ok = false;
+        for (m, v) in g.alternatives {
+            if hw[0] & m[0] == v[0] && hw[1] & m[1] == v[1] && hw[2] & m[2] == v[2] {
+                ok = true;
+                break;
+            }
+        }
+        if !ok && !packed_selector_2(g.name, hw) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The one guard the extension layer widens: the packed-immediate subtables
+/// are missing their `imm2427 = 2` production.
+///
+/// `packedimm12` and `notpackedimm12` each have six productions, constraining
+/// `imm2427` to 0, 1 and 3 and `imm2627` to 1, 2 and 3 — that is, every
+/// selector except 2. Nothing in the encoding marks 2 as reserved: the vendor
+/// assembler expands it like the rest (selector `s` splices the eight-bit
+/// payload into the bytes `s` selects), which `sub::packedimm12_vendor_value`
+/// reproduces for all 4096 field pairs. The omission is a specification
+/// defect, filed upstream, and it leaves a hole in the *decoder*, not just in
+/// the semantics: without this widening `b0 ee 53 02`, a plain
+/// `ifs (rA <= #imm)`, decodes to nothing at all and a linear sweep loses its
+/// alignment at the next instruction.
+///
+/// Both subtables get the same treatment because both are missing exactly the
+/// same selector; `notpackedimm12` is the complement form of the same operand.
+/// `decode_pure` does not call this, so the comparison against Ghidra is
+/// unaffected, and neither is the sweep: `sweep::form_matches` passes
+/// `extensions = false` so these encodings are still counted as holes in the
+/// specification, which is what they are.
+///
+/// This recovers the *length*, not the printed constant. Rendering still runs
+/// the specification's own productions, and with none applicable at selector 2
+/// the operand prints as the bare eight-bit payload — wrong, in the same way
+/// it is already wrong at selector 1, where the specification splices the
+/// payload one byte off from the vendor (see `docs/UPSTREAM-FINDINGS.md`).
+/// The length is what a linear sweep needs to stay aligned, and the emulator
+/// does not read the rendering: `pi32v2_emu::semext` computes the operand from
+/// `sub::packedimm12_vendor_value`, which does match the vendor everywhere.
+#[inline]
+fn packed_selector_2(name: &str, hw: &[u16; 3]) -> bool {
+    matches!(name, "packedimm12" | "notpackedimm12") && hw[1] & 0x0f00 == 0x0200
 }
 
 /// The six non-equality constraints in the spec, all range checks on token
@@ -533,7 +694,8 @@ impl Iterator for Disassembler<'_> {
 mod ext_tests {
     use super::*;
 
-    /// The one invariant the extension layer must never break.
+    /// The one invariant the extension layer must never break, and the one
+    /// listed exception to it.
     ///
     /// Adding derived forms is only safe if they are invisible wherever the
     /// specification already has an answer. The decoder enforces that by
@@ -541,8 +703,15 @@ mod ext_tests {
     /// rejected; this checks it over the whole halfword-0 space against
     /// several fillers, so a future reordering that consults them earlier
     /// fails loudly rather than quietly rewriting listings.
+    ///
+    /// [`corrected_len`] is the exception, and it is checked rather than
+    /// excused: at those sixteen opcodes the two decodes may differ in the
+    /// length and in nothing else — same form, same group, same leading
+    /// bytes. A correction that started changing *which* form matches would
+    /// fail here.
     #[test]
     fn extensions_never_change_a_specification_decode() {
+        let mut corrected = 0usize;
         for fill in [0x0000u16, 0xffff, 0x5a5a, 0x1c10] {
             let f = fill.to_le_bytes();
             for hw0 in 0u32..=0xFFFF {
@@ -550,15 +719,34 @@ mod ext_tests {
                 let code = [b[0], b[1], f[0], f[1], f[0], f[1]];
                 let pure = decode_pure(&code, 0).unwrap();
                 let with_ext = decode(&code, 0).unwrap();
-                if pure.form.is_some() {
-                    assert_eq!(
-                        pure, with_ext,
-                        "hw0 {hw0:#06x} fill {fill:#06x}: the extension layer \
-                         changed a decode the specification already had"
-                    );
+                if pure.form.is_none() {
+                    continue;
                 }
+                if let Some(len) = corrected_len(hw0 as u16) {
+                    corrected += 1;
+                    assert_eq!(with_ext.len, len, "hw0 {hw0:#06x}: wrong correction");
+                    assert_eq!(with_ext.form, pure.form, "hw0 {hw0:#06x}: form changed");
+                    assert_eq!(with_ext.group, pure.group, "hw0 {hw0:#06x}: group changed");
+                    assert_eq!(
+                        with_ext.bytes[..pure.len as usize],
+                        pure.bytes[..pure.len as usize],
+                        "hw0 {hw0:#06x}: the corrected decode is not an extension of the \
+                         specification's"
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    pure, with_ext,
+                    "hw0 {hw0:#06x} fill {fill:#06x}: the extension layer \
+                     changed a decode the specification already had"
+                );
             }
         }
+        assert_eq!(
+            corrected,
+            16 * 4,
+            "all sixteen corrected opcodes should be reached by every filler"
+        );
     }
 
     /// And the converse: where the extensions do fire, the specification had
@@ -797,6 +985,49 @@ mod tests {
                 "halfword {w:#06x} decoded length {}",
                 i.len
             );
+        }
+    }
+
+    /// `b0 ee 53 02` is a plain `ifs (r0 <= #imm)` that `llvm-mc` decodes as a
+    /// four-byte instruction. The specification cannot decode it at all --
+    /// its packed-immediate subtable has no production for selector 2 -- so
+    /// the extension layer has to recover the length or a linear sweep walks
+    /// off by two bytes here and stays off.
+    #[test]
+    fn the_extension_layer_recovers_packed_selector_two() {
+        let code = [0xb0, 0xee, 0x53, 0x02];
+        assert!(
+            decode_pure(&code, 0).is_none_or(|i| !i.is_known()),
+            "the specification is supposed to have a hole here; \
+             if it grew a production this test is obsolete, not failing"
+        );
+        let i = decode(&code, 0).expect("buffer is long enough to decode");
+        assert!(i.is_known(), "extension layer left the hole open");
+        assert_eq!(i.len, 4, "llvm-mc reads this as four bytes");
+    }
+
+    /// The widening is confined to selector 2 of the two packed-immediate
+    /// subtables. Every other encoding must decode exactly as it did before,
+    /// because a guard that stops holding for the wrong reason silently moves
+    /// instruction boundaries rather than producing one visibly wrong line.
+    #[test]
+    fn the_widening_touches_nothing_but_selector_two() {
+        for f in FORMS.iter() {
+            for g in f.guards {
+                for sel in 0..16u16 {
+                    let hw = [0u16, sel << 8, 0];
+                    let plain = guards_hold(f, &hw, false);
+                    let wide = guards_hold(f, &hw, true);
+                    if sel == 2 && matches!(g.name, "packedimm12" | "notpackedimm12") {
+                        continue;
+                    }
+                    assert_eq!(
+                        plain, wide,
+                        "form {} guard {} changed at selector {sel}",
+                        f.src, g.name
+                    );
+                }
+            }
         }
     }
 

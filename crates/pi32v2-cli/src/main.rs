@@ -282,10 +282,14 @@ fn classify_lines(input: &str, pure: bool, out: &mut impl Write) -> std::io::Res
             Verdict::Ambiguous { .. } => "ambiguous",
         };
         let Some(width) = verdict.width() else {
-            // The specification has no form. A derived one may still have
-            // one, and `classify` cannot see those: it is built from the
-            // specification's own tables and deliberately describes only the
-            // specification's opcode space.
+            // The specification has no form. The extension layer may still
+            // decode it -- either with a derived form, or with a specification
+            // form whose subtable guard the layer widens -- and `classify`
+            // cannot see either: it is built from the specification's own
+            // tables and deliberately describes only the specification's
+            // opcode space. Both are reported as `derived`, which `pi32v2ctl
+            // gaps` reads as "the extension layer decoded what the
+            // specification could not".
             if !pure {
                 if let Some(insn) = pi32v2_dis::decode(&buf[..], 0) {
                     if insn.is_known() && insn.len as usize <= bytes.len() {

@@ -46595,6 +46595,103 @@
       ]
     }
   ],
+  "registers": [
+    {
+      "offset": 0,
+      "size": 4,
+      "names": [
+        "r0",
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r5",
+        "r6",
+        "r7",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15"
+      ],
+      "src": {
+        "file": "pi32v2.slaspec",
+        "line": 11
+      }
+    },
+    {
+      "offset": 0,
+      "size": 8,
+      "names": [
+        "r0_r1",
+        "r2_r3",
+        "r4_r5",
+        "r6_r7",
+        "r8_r9",
+        "r10_r11",
+        "r12_r13",
+        "r14_r15"
+      ],
+      "src": {
+        "file": "pi32v2.slaspec",
+        "line": 15
+      }
+    },
+    {
+      "offset": 256,
+      "size": 4,
+      "names": [
+        "reti",
+        "rete",
+        "retx",
+        "rets",
+        "sr4",
+        "psr",
+        "cnum",
+        "sr7",
+        "sr8",
+        "sr9",
+        "sr10",
+        "icfg",
+        "usp",
+        "ssp",
+        "sp",
+        "pc"
+      ],
+      "src": {
+        "file": "pi32v2.slaspec",
+        "line": 21
+      }
+    },
+    {
+      "offset": 352,
+      "size": 4,
+      "names": [
+        "mult_addr",
+        "cres",
+        "rep_count",
+        "rep_start"
+      ],
+      "src": {
+        "file": "pi32v2.slaspec",
+        "line": 26
+      }
+    },
+    {
+      "offset": 768,
+      "size": 8,
+      "names": [
+        "contextreg"
+      ],
+      "src": {
+        "file": "pi32v2.slaspec",
+        "line": 38
+      }
+    }
+  ],
   "macros": [
     {
       "name": "push",
@@ -46694,46 +46791,6 @@
       "src": {
         "file": "pi32v2.slaspec",
         "line": 5
-      }
-    },
-    {
-      "kind": "declaration",
-      "detail": "define register: register names come from attach variables",
-      "src": {
-        "file": "pi32v2.slaspec",
-        "line": 11
-      }
-    },
-    {
-      "kind": "declaration",
-      "detail": "define register: register names come from attach variables",
-      "src": {
-        "file": "pi32v2.slaspec",
-        "line": 15
-      }
-    },
-    {
-      "kind": "declaration",
-      "detail": "define register: register names come from attach variables",
-      "src": {
-        "file": "pi32v2.slaspec",
-        "line": 21
-      }
-    },
-    {
-      "kind": "declaration",
-      "detail": "define register: register names come from attach variables",
-      "src": {
-        "file": "pi32v2.slaspec",
-        "line": 26
-      }
-    },
-    {
-      "kind": "declaration",
-      "detail": "define register: register names come from attach variables",
-      "src": {
-        "file": "pi32v2.slaspec",
-        "line": 38
       }
     },
     {

@@ -570,8 +570,7 @@ fn prec(op: &str) -> Option<(u8, SemBinOp)> {
 
 fn binary(p: &mut P, min: u8) -> Result<SemExpr, String> {
     let mut lhs = unary(p)?;
-    loop {
-        let Some(Tok::Op(op)) = p.peek() else { break };
+    while let Some(Tok::Op(op)) = p.peek() {
         let Some((pr, bop)) = prec(op) else { break };
         if pr < min {
             break;
@@ -701,10 +700,7 @@ pub fn expand_macros(body: &str, macros: &[Macro]) -> Result<String, String> {
     for _ in 0..8 {
         let mut changed = false;
         for m in macros {
-            loop {
-                let Some(at) = find_call(&text, &m.name) else {
-                    break;
-                };
+            while let Some(at) = find_call(&text, &m.name) {
                 let open = at + m.name.len();
                 let Some(close) = match_paren(&text, open) else {
                     return Err(format!("unterminated argument list for macro {}", m.name));

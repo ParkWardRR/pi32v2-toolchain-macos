@@ -13,8 +13,9 @@
 //! Running as a build script rather than a committed generator means the
 //! tables cannot drift from the IR they claim to be derived from.
 
-use sleigh_mini::ir::{BinOp, Cmp, Display, Expr, Form, Isa, UnOp};
-use std::collections::BTreeMap;
+use sleigh_mini::ir::{BinOp, Cmp, Display, Expr, Field, Form, Isa, UnOp};
+use sleigh_mini::sem::{Dest, SemBinOp, SemExpr, SemUnOp, Stmt, Target};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -22,6 +23,12 @@ use std::path::PathBuf;
 /// spec this keeps group 7's 215 forms down to at most 13 candidates per
 /// bucket (mean 1.3), which is what makes a linear scan inside a bucket the
 /// right answer.
+/// The machine word, in bytes. The width an immediate takes when nothing in
+/// the expression around it says otherwise: every pi32v2 general register is
+/// four bytes, and `define space ram` is byte-addressed with four-byte
+/// pointers.
+const WORD: u8 = 4;
+
 const BUCKET_LO: u32 = 4;
 const BUCKET_BITS: u32 = 8;
 const BUCKET_COUNT: usize = 1 << BUCKET_BITS;
@@ -219,6 +226,31 @@ impl<'a> Generator<'a> {
                             alternatives,
                         });
                     }
+                    // The recursive register-list subtables constrain nothing
+                    // but `counter`, a context field, so the loop above sees no
+                    // bits and raises no guard at all. That is how
+                    // `[--sp] = {r6-r4}` came to decode as `push {r3}`: the
+                    // list-of-three subtable needs `counter <= 3`, the encoding
+                    // asks for six, Ghidra refuses the instruction — and this
+                    // decoder accepted it and pushed one register.
+                    if let Some((field, values)) = counter_guard(isa, form, name) {
+                        let m = field.mask() as u16;
+                        let alts = values
+                            .iter()
+                            .map(|v| {
+                                let mut pm = [0u16; 3];
+                                let mut pv = [0u16; 3];
+                                let tok = field.token.expect("a token field");
+                                pm[tok] = m;
+                                pv[tok] = ((*v as u64) << field.lo) as u16 & m;
+                                (pm, pv)
+                            })
+                            .collect::<Vec<_>>();
+                        guards.push(Guard {
+                            name: format!("counter:{name}"),
+                            alternatives: alts,
+                        });
+                    }
                 }
             }
 
@@ -241,14 +273,73 @@ impl<'a> Generator<'a> {
             });
         }
 
-        // Most-specific-first, so a linear scan within a bucket reproduces
-        // SLEIGH's "most constrained pattern wins" rule. Ties break on
-        // source order, which is how SLEIGH itself resolves them.
-        compiled.sort_by(|a, b| {
-            b.specificity
-                .cmp(&a.specificity)
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        // Order the forms so that a linear scan within a bucket returns what
+        // Ghidra's decision tree returns.
+        //
+        // Ghidra does *not* rank by how many bits a pattern constrains. The
+        // relation that orders them is *specialization* — A specializes B when
+        // A constrains every bit B does, to the same values, and possibly more
+        // — and that is a partial order, not a total one. Patterns where
+        // neither specializes the other are left in source order, and the
+        // decision tree then returns the first that matches.
+        //
+        // A partial order plus a source-order tiebreak is a stable topological
+        // sort, which is what this is: repeatedly emit the earliest-defined
+        // form that nothing still unemitted specializes. The obvious cheaper
+        // thing — insert each form before the first one it specializes — is
+        // *not* equivalent, and gets this family wrong: a load that
+        // specializes some very general form is hoisted above a branch it has
+        // no relation to at all.
+        //
+        // Sorting by bit count instead is wrong exactly where two patterns
+        // constrain overlapping but neither-contained bit ranges, and the
+        // specification has one large family of those: `ins0712` spans
+        // halfword-0 bits 7..=12 and pins six of them, while `ins0411` pins
+        // eight (bits 4..=11) and `ins0011` twelve (bits 0..=11), neither
+        // including bit 12. By bit count the block grid and the loads win; by
+        // Ghidra's rule the branch does, because it is first in the file and
+        // nothing specializes it.
+        //
+        // That is not a theory. Real Ghidra, headless, on `50 fe 08 5c` says
+        // `jg r0,#-0x152,0x00000014`; the bit-count order said
+        // `lb.z r5, [r0 + 0xc08]`. Over 6000 random encodings the two orders
+        // choose a different form 29 times, and all 29 are this family — so
+        // the rule below is both the correct one and a narrow change.
+        let n = compiled.len();
+        let mut indegree = vec![0usize; n];
+        for a in 0..n {
+            for b in 0..n {
+                if a != b && specializes(&compiled[a], &compiled[b]) {
+                    indegree[b] += 1;
+                }
+            }
+        }
+        let mut taken = vec![false; n];
+        let mut order: Vec<Compiled> = Vec::with_capacity(n);
+        let mut picks: Vec<usize> = Vec::with_capacity(n);
+        for _ in 0..n {
+            // The earliest-defined form nothing still unemitted specializes.
+            // `specializes` is irreflexive and antisymmetric here — it is
+            // mask containment with equal patterns excluded — so the relation
+            // is acyclic and this never falls through, but a cycle would
+            // degrade to source order rather than loop forever.
+            let next = (0..n)
+                .find(|&i| !taken[i] && indegree[i] == 0)
+                .or_else(|| (0..n).find(|&i| !taken[i]))
+                .expect("n picks from n forms");
+            taken[next] = true;
+            picks.push(next);
+            for b in 0..n {
+                if !taken[b] && specializes(&compiled[next], &compiled[b]) {
+                    indegree[b] -= 1;
+                }
+            }
+        }
+        let mut slots: Vec<Option<Compiled>> = compiled.into_iter().map(Some).collect();
+        for i in picks {
+            order.push(slots[i].take().expect("each form picked once"));
+        }
+        let mut compiled = order;
         for (i, c) in compiled.iter_mut().enumerate() {
             c.id = i;
         }
@@ -269,6 +360,10 @@ impl<'a> Generator<'a> {
         s.push_str(&self.emit_buckets());
         s.push_str(&self.emit_len_hints());
         s.push_str(&self.emit_render());
+        s.push_str(&self.emit_attach_locs());
+        s.push_str(&self.emit_reg_consts());
+        s.push_str(&self.emit_exec());
+        s.push_str(&self.emit_carry());
         s
     }
 
@@ -695,6 +790,1088 @@ impl<'a> Generator<'a> {
         s
     }
 
+    // ───────────────────────── semantics ──────────────────────────────
+
+    /// Where a register name lives in the register space, resolved at
+    /// generation time from the spec's own `define register` blocks.
+    fn reg_loc(&self, name: &str) -> Option<(u32, u8)> {
+        for b in &self.isa.registers {
+            for (i, n) in b.names.iter().enumerate() {
+                if n == name {
+                    return Some((b.offset + (i as u32) * (b.size as u32), b.size));
+                }
+            }
+        }
+        None
+    }
+
+    /// Per-attach-table register locations, parallel to `ATTACH`.
+    ///
+    /// `ATTACH` holds names because that is what printing needs. Executing
+    /// needs offsets and sizes, and resolving a name to an offset at run time
+    /// would be a string lookup per operand per instruction. Both tables come
+    /// from the same `attach variables` groups, so they cannot disagree.
+    fn emit_attach_locs(&self) -> String {
+        let mut s = String::new();
+        s.push_str(
+            "/// Where each `ATTACH` name lives in the register space, as\n\
+             /// `(offset, size)`. Index with the same field value you would\n\
+             /// index `ATTACH` with. `(0, 0)` marks a name the spec's\n\
+             /// `define register` blocks do not declare -- the `_` reserved\n\
+             /// slots -- which is a decode that must not execute.\n",
+        );
+        let _ = writeln!(
+            s,
+            "pub static ATTACH_LOC: [&[(u32, u8)]; {}] = [",
+            self.attach_tables.len()
+        );
+        for t in &self.attach_tables {
+            s.push_str("    &[");
+            for n in t {
+                match self.reg_loc(n) {
+                    Some((off, size)) => {
+                        let _ = write!(s, "({off:#x},{size}),");
+                    }
+                    None => s.push_str("(0,0),"),
+                }
+            }
+            s.push_str("],\n");
+        }
+        s.push_str("];\n\n");
+        s
+    }
+
+    /// Named register offsets the generated code refers to directly.
+    fn emit_reg_consts(&self) -> String {
+        let mut s = String::new();
+        s.push_str("/// Register offsets and sizes, by name, from `define register`.\n");
+        let _ = writeln!(s, "pub static REGISTERS: &[(&str, u32, u8)] = &[");
+        for b in &self.isa.registers {
+            for (i, n) in b.names.iter().enumerate() {
+                if n == "_" {
+                    continue;
+                }
+                let _ = writeln!(
+                    s,
+                    "    ({:?}, {:#x}, {}),",
+                    n,
+                    b.offset + (i as u32) * (b.size as u32),
+                    b.size
+                );
+            }
+        }
+        s.push_str("];\n\n");
+        s
+    }
+
+    fn emit_exec(&self) -> String {
+        let mut s = String::new();
+        s.push_str(
+            "/// Execute a matched form's semantics.\n\
+             ///\n\
+             /// Generated from the specification's p-code, one arm per form,\n\
+             /// each carrying the SLEIGH file and line it came from. `start`\n\
+             /// is this instruction's address and `next` the following one's,\n\
+             /// which is what `inst_start` and `inst_next` resolve to.\n\
+             ///\n\
+             /// Returns what happened to control flow. A form whose p-code is\n\
+             /// not generated returns [crate::exec::Flow::Unimplemented]\n\
+             /// rather than [crate::exec::Flow::Next], so that a caller cannot\n\
+             /// mistake \"did nothing\" for \"nothing to do\".\n",
+        );
+        s.push_str(
+            "#[allow(unused_variables, unused_mut, unused_assignments, clippy::identity_op,\n         \
+             clippy::erasing_op, clippy::needless_late_init, clippy::never_loop)]\n\
+             pub fn exec(id: u16, hw: &[u16; 3], start: u32, next: u32,\n            \
+             m: &mut dyn crate::exec::Machine) -> crate::exec::Flow {\n    \
+             use crate::exec::*;\n    \
+             match id {\n",
+        );
+        for c in &self.compiled {
+            let _ = writeln!(s, "        // {} — {}", c.form.mnemonic, c.form.src);
+            let _ = writeln!(s, "        {} => {{", c.id);
+            let body = self.emit_sem_body(c.form, "            ");
+            if body.contains(UNRESOLVED) {
+                // Something in the body refers to state this generator cannot
+                // reach from the instruction's own bits. Trapping is the only
+                // honest outcome; the comment keeps the reason visible in the
+                // generated source.
+                for line in body.lines().filter(|l| l.contains(UNRESOLVED)) {
+                    let what = line.trim().replace(UNRESOLVED, "");
+                    let _ = writeln!(s, "            // unresolved: {what}");
+                }
+                let _ = writeln!(s, "            return Flow::Unimplemented;");
+            } else {
+                s.push_str(&body);
+            }
+            s.push_str("        }\n");
+        }
+        s.push_str("        _ => return Flow::Unimplemented,\n    }\n}\n\n");
+        s
+    }
+
+    /// Emit one form's semantic body.
+    ///
+    /// Intra-instruction control flow is the only subtlety. `goto <label>`
+    /// jumps inside a single instruction's p-code, which has no Rust
+    /// equivalent, so the statement list is cut into basic blocks at label
+    /// boundaries and driven by an index. Every block either falls into the
+    /// next or sets the index and continues, which is a faithful rendering of
+    /// what the labels mean and needs no reasoning about their shape -- the
+    /// `if/then/else` forms jump forward, the repeat forms backward, and both
+    /// come out the same way.
+    /// Everything a semantic body needs in scope before its first statement:
+    /// the constructor's fields, its disassembly-action results, and its
+    /// p-code locals.
+    ///
+    /// A subtable production needs exactly the same prelude as an instruction
+    /// form — it is a constructor too, with its own fields and its own actions
+    /// — which is why this is shared rather than reimplemented for each.
+    fn emit_prelude<'f>(&self, form: &'f Form, ind: &str) -> (String, SemCtx<'f>) {
+        let mut s = String::new();
+
+        // Operand bindings, the same ones rendering uses.
+        let mut bound: BTreeMap<String, ()> = BTreeMap::new();
+        for seg in &form.segments {
+            for name in &seg.operands {
+                self.bind_field(&mut s, ind, name, &mut bound);
+            }
+            for c2 in &seg.constraints {
+                self.bind_field(&mut s, ind, &c2.field, &mut bound);
+            }
+        }
+        for a in &form.actions {
+            self.collect_expr_vars(&a.expr, &mut |name| {
+                self.bind_field(&mut s, ind, name, &mut bound);
+            });
+        }
+        for a in &form.actions {
+            if a.global {
+                continue;
+            }
+            let expr = self.emit_expr_at(&a.expr, &bound, "(start as i64)");
+            let _ = writeln!(s, "{ind}let v_{} : i64 = {};", sanitize(&a.target), expr);
+            bound.insert(a.target.clone(), ());
+        }
+
+        // Locals, hoisted so a `goto` backwards over a declaration still sees
+        // them. p-code locals are function-scoped, not block-scoped.
+        let mut locals: BTreeMap<String, u8> = BTreeMap::new();
+        collect_locals(&form.semantics, &mut locals);
+        // A sized assignment to a name the constructor *does* bind writes that
+        // many low bytes of it rather than declaring a temporary, so those are
+        // not locals. The spec has none, but reading one as a local would
+        // quietly drop a register write.
+        locals.retain(|name, _| {
+            self.reg_loc(name).is_none() && !self.attach_of_field.contains_key(name)
+        });
+
+        // SLEIGH also lets a body declare a local by assigning to a name
+        // nothing else binds -- `tmp = eregB + imm11;` -- taking its size from
+        // the assignment. Treating those as unknown names instead would make
+        // `insert`, `uextra`, `sextra`, `ldw` and `sw` unimplemented over a
+        // construct the spec uses deliberately.
+        //
+        // Sizes are inferred in statement order so that a local computed from
+        // an earlier one (`dmask = smask << imm2327`) sees that one's width.
+        for st in &form.semantics {
+            let Stmt::Assign {
+                dest: Dest::Var { name, size: None },
+                value,
+            } = st
+            else {
+                continue;
+            };
+            if locals.contains_key(name)
+                || self.reg_loc(name).is_some()
+                || self.attach_of_field.contains_key(name)
+                || self.isa.field(name).is_some()
+                || bound.contains_key(name)
+                || self.isa.subtable(name).is_some()
+            {
+                continue;
+            }
+            let probe = SemCtx {
+                form,
+                bound: bound.clone(),
+                locals: locals.clone(),
+            };
+            let size = self.emit_sem(value, &probe, 4).size;
+            locals.insert(name.clone(), size);
+        }
+
+        for (name, size) in &locals {
+            let _ = writeln!(
+                s,
+                "{ind}let mut l_{}: u64 = 0; let _ = l_{}; // :{size}",
+                sanitize(name),
+                sanitize(name)
+            );
+        }
+
+        (
+            s,
+            SemCtx {
+                form,
+                bound,
+                locals,
+            },
+        )
+    }
+
+    /// Emit `carry_out`: the carry bit a form's add or subtract produces.
+    ///
+    /// # Why this is generated and not written out
+    ///
+    /// pi32v2 has a carry flag. `clc` and `stc` write it — the specification
+    /// says so, at `psr[1,1]` — and `llvm-mc` prints `addc` as
+    /// `rA = rB + rC + c` and `subc` as `rA = rB - rC - !c`. What the
+    /// specification never does is *produce* it: no form sets `psr[1,1]`, and
+    /// its `addc` and `subc` bodies are byte-for-byte its `add` and `sub`.
+    /// Every 64-bit addition in compiled code is therefore wrong by the carry
+    /// out of its low word, silently, with no trap to notice it.
+    ///
+    /// The flag belongs to the ALU, not to any one opcode, so hand-copying
+    /// twenty-odd add and subtract forms to bolt a flag onto each would be
+    /// twenty-odd chances to transcribe an operand wrong. Instead this walks
+    /// the same p-code the body is generated from and emits the carry for
+    /// every form whose semantics *is* one word-width add or subtract to a
+    /// register — which is exactly the set that has a carry to produce, by
+    /// construction rather than by a list someone has to keep current.
+    ///
+    /// The result is advisory: `pi32v2-emu` applies it only outside faithful
+    /// mode, after the specification's own body has run, so the value a form
+    /// computes is still the specification's and only the flag is added.
+    /// `addc` and `subc` need the carry *in* as well, so they cannot be
+    /// handled here and are overridden in `pi32v2_emu::semext` instead.
+    fn emit_carry(&self) -> String {
+        let mut s = String::new();
+        s.push_str(
+            "/// The carry a form's arithmetic leaves in `psr[1,1]`, or `None`\n\
+             /// if it has none to leave -- which is not the same as leaving a\n\
+             /// zero there.\n\
+             ///\n\
+             /// Generated from the same p-code as [`exec`], for every form\n\
+             /// whose body is a single word-width add or subtract to a\n\
+             /// register. `true` means carry out of an addition and *no\n\
+             /// borrow* out of a subtraction, which is the convention `subc`\n\
+             /// implies: the vendor prints it `rA = rB - rC - !c`, so a chain\n\
+             /// of subtractions only works if a borrow-free one leaves 1.\n\
+             ///\n\
+             /// The specification itself never writes this bit; see\n\
+             /// `docs/UPSTREAM-FINDINGS.md`.\n",
+        );
+        s.push_str(
+            "#[allow(unused_variables, unused_mut, unused_assignments, clippy::identity_op,\n         \
+             clippy::erasing_op, clippy::needless_late_init)]\n\
+             pub fn carry_out(id: u16, hw: &[u16; 3], start: u32, next: u32,\n            \
+             m: &mut dyn crate::exec::Machine) -> Option<bool> {\n    \
+             use crate::exec::*;\n    \
+             match id {\n",
+        );
+        let mut covered = 0usize;
+        for c in &self.compiled {
+            let Some((op, dest, lhs, rhs)) = word_addsub(c.form) else {
+                continue;
+            };
+            let ind = "            ";
+            let (prelude, ctx) = self.emit_prelude(c.form, ind);
+            // A pair register is eight bytes wide and has no single carry; a
+            // name that resolves to nothing is a local, which is not a
+            // register write at all.
+            if self.operand_size(dest, &ctx) != Some(WORD) {
+                continue;
+            }
+            let a = self.emit_sem(lhs, &ctx, WORD);
+            let b = self.emit_sem(rhs, &ctx, WORD);
+            if a.size != WORD || b.size != WORD {
+                continue;
+            }
+            if prelude.contains(UNRESOLVED)
+                || a.code.contains(UNRESOLVED)
+                || b.code.contains(UNRESOLVED)
+            {
+                continue;
+            }
+            covered += 1;
+            let _ = writeln!(s, "        // {} — {}", c.form.mnemonic, c.form.src);
+            let _ = writeln!(s, "        {} => {{", c.id);
+            s.push_str(&prelude);
+            let _ = writeln!(s, "{ind}let a = {};", a.code);
+            let _ = writeln!(s, "{ind}let b = {};", b.code);
+            if matches!(op, SemBinOp::Add) {
+                let _ = writeln!(s, "{ind}Some(a + b > 0xffff_ffff)");
+            } else {
+                let _ = writeln!(s, "{ind}Some(a >= b)");
+            }
+            s.push_str("        }\n");
+        }
+        s.push_str("        _ => None,\n    }\n}\n\n");
+        let _ = writeln!(
+            s,
+            "/// How many forms [`carry_out`] covers. Pinned by a test, because\n\
+             /// the set is read out of the p-code rather than listed, so an\n\
+             /// upstream rename would quietly shrink it instead of failing.\n\
+             pub const CARRY_FORMS: usize = {covered};\n"
+        );
+        s
+    }
+
+    fn emit_sem_body(&self, form: &Form, ind: &str) -> String {
+        let (mut s, ctx) = self.emit_prelude(form, ind);
+
+        // Cut into blocks at labels.
+        let mut blocks: Vec<Vec<&Stmt>> = vec![Vec::new()];
+        let mut label_block: BTreeMap<String, usize> = BTreeMap::new();
+        for st in &form.semantics {
+            if let Stmt::Label(name) = st {
+                if !blocks.last().map(Vec::is_empty).unwrap_or(true) {
+                    blocks.push(Vec::new());
+                }
+                label_block.insert(name.clone(), blocks.len() - 1);
+                continue;
+            }
+            blocks.last_mut().expect("one block always").push(st);
+        }
+
+        // A body ending in an unconditional transfer has already returned, so
+        // the fall-through return would be dead code.
+        let ends_in_transfer = |block: &Vec<&Stmt>| {
+            matches!(
+                block.last(),
+                Some(Stmt::Goto(_) | Stmt::Call(_) | Stmt::Return(_))
+            )
+        };
+
+        if blocks.len() == 1 {
+            // No labels: straight-line code, no dispatch loop needed.
+            for st in &blocks[0] {
+                s.push_str(&self.emit_stmt(st, &ctx, ind, &label_block));
+            }
+            if !ends_in_transfer(&blocks[0]) {
+                let _ = writeln!(s, "{ind}return Flow::Next;");
+            }
+            return s;
+        }
+
+        let _ = writeln!(s, "{ind}let mut blk = 0usize;");
+        let _ = writeln!(s, "{ind}loop {{ match blk {{");
+        for (i, block) in blocks.iter().enumerate() {
+            let _ = writeln!(s, "{ind}    {i} => {{");
+            let bind = format!("{ind}        ");
+            for st in block {
+                s.push_str(&self.emit_stmt(st, &ctx, &bind, &label_block));
+            }
+            if !ends_in_transfer(block) {
+                let _ = writeln!(s, "{bind}blk = {};", i + 1);
+            }
+            let _ = writeln!(s, "{ind}    }}");
+        }
+        let _ = writeln!(s, "{ind}    _ => return Flow::Next,");
+        let _ = writeln!(s, "{ind}}} }}");
+        s
+    }
+
+    fn emit_stmt(
+        &self,
+        st: &Stmt,
+        ctx: &SemCtx,
+        ind: &str,
+        labels: &BTreeMap<String, usize>,
+    ) -> String {
+        let mut s = String::new();
+        match st {
+            Stmt::Label(_) => {}
+            Stmt::Assign { dest, value } => {
+                let dsize = self.dest_size(dest, ctx);
+                let v = self.emit_sem(value, ctx, dsize);
+                s.push_str(&self.emit_store(dest, ctx, &v.code, dsize, ind));
+            }
+            Stmt::Local { name, size, value } => {
+                if let Some(v) = value {
+                    let sz = size.unwrap_or(4);
+                    let e = self.emit_sem(v, ctx, sz);
+                    let _ = writeln!(s, "{ind}l_{} = trunc({}, {sz});", sanitize(name), e.code);
+                }
+            }
+            Stmt::Export(_) => {
+                // A subtable production's exported value. Reached only through
+                // `sub_value`, which emits it directly; as a statement inside a
+                // top-level form it would have no meaning.
+            }
+            Stmt::Build(name) => {
+                // A `build` of a register-list subtable is the one construct
+                // that cannot be flattened: the list is a recursive walk over
+                // a context counter, not a statement list. Only the walk is
+                // delegated -- the rest of the form's body (`mult_addr = sp`,
+                // the lone `pushreg(rets)`, `sp = mult_addr`) generates like
+                // any other, so the hand-written surface is exactly the
+                // subtable, the same split `sub` uses for the display.
+                let _ = writeln!(
+                    s,
+                    "{ind}if let Some(f) = crate::semexec::build_{}(hw, m) {{ return f; }}",
+                    sanitize(name)
+                );
+            }
+            Stmt::Goto(t) => s.push_str(&self.emit_transfer("Goto", t, ctx, ind, labels)),
+            Stmt::Call(t) => s.push_str(&self.emit_transfer("Call", t, ctx, ind, labels)),
+            Stmt::Return(t) => s.push_str(&self.emit_transfer("Return", t, ctx, ind, labels)),
+            Stmt::IfGoto { cond, target } => {
+                let c = self.emit_sem(cond, ctx, 1);
+                let _ = writeln!(s, "{ind}if ({}) != 0 {{", c.code);
+                s.push_str(&self.emit_transfer("Goto", target, ctx, &format!("{ind}    "), labels));
+                let _ = writeln!(s, "{ind}}}");
+            }
+            Stmt::DelaySlot(n) => {
+                // Not a transfer: the statements after it still run, and run
+                // after the slot. See `Machine::delay_slot`.
+                let e = self.emit_sem(n, ctx, 4);
+                let _ = writeln!(
+                    s,
+                    "{ind}{{ let n = ({}) as u32; m.delay_slot(n); }}",
+                    e.code
+                );
+            }
+            Stmt::UserOp { name, args } => {
+                let parts: Vec<String> =
+                    args.iter().map(|a| self.emit_sem(a, ctx, 4).code).collect();
+                // The arguments are hoisted because each may itself read the
+                // machine, and `m.userop(..., &[m.reg_read(..)])` would hold
+                // two mutable borrows of `m` at once.
+                let _ = writeln!(
+                    s,
+                    "{ind}{{ let a = [{}]; m.userop({name:?}, &a); }}",
+                    parts.join(", ")
+                );
+            }
+        }
+        s
+    }
+
+    /// A `goto`, `call` or `return`, in any of its three spellings.
+    fn emit_transfer(
+        &self,
+        kind: &str,
+        t: &Target,
+        ctx: &SemCtx,
+        ind: &str,
+        labels: &BTreeMap<String, usize>,
+    ) -> String {
+        let mut s = String::new();
+        match t {
+            Target::Label(name) => match labels.get(name) {
+                Some(b) => {
+                    let _ = writeln!(s, "{ind}blk = {b}; continue;");
+                }
+                None => {
+                    // A label the body never defines. The spec has none; a
+                    // future one would be a jump to nowhere, so stop rather
+                    // than fall through into the next statement.
+                    let _ = writeln!(s, "{ind}return Flow::Unimplemented;");
+                }
+            },
+            Target::Direct(e) => {
+                let v = self.emit_sem(e, ctx, 4);
+                let _ = writeln!(s, "{ind}return Flow::{kind}(({}) as u32);", v.code);
+            }
+            Target::Indirect(e) => {
+                let v = self.emit_sem(e, ctx, 4);
+                let _ = writeln!(s, "{ind}return Flow::{kind}(({}) as u32);", v.code);
+            }
+        }
+        s
+    }
+
+    /// The width an assignment's right-hand side is evaluated at.
+    fn dest_size(&self, d: &Dest, ctx: &SemCtx) -> u8 {
+        match d {
+            Dest::Mem { size, .. } => *size,
+            Dest::BitRange { size, .. } => {
+                // A bit range is written as a value that many bits wide; one
+                // byte covers every use in this spec (the four psr flags).
+                if *size <= 8 {
+                    1
+                } else {
+                    (*size).div_ceil(8).min(8)
+                }
+            }
+            Dest::Var { name, size } => size
+                .or_else(|| ctx.locals.get(name).copied())
+                .or_else(|| self.operand_size(name, ctx))
+                .unwrap_or(4),
+        }
+    }
+
+    /// The width of a named operand or register, if it has one.
+    fn operand_size(&self, name: &str, ctx: &SemCtx) -> Option<u8> {
+        if let Some((_, size)) = self.reg_loc(name) {
+            return Some(size);
+        }
+        if let Some(a) = self.attach_of_field.get(name) {
+            // Every name in one attach group is the same width.
+            return self.attach_tables[*a]
+                .iter()
+                .find_map(|n| self.reg_loc(n))
+                .map(|(_, sz)| sz);
+        }
+        if ctx
+            .form
+            .segments
+            .iter()
+            .any(|sg| sg.subtables.iter().any(|t| t == name))
+        {
+            return Some(4);
+        }
+        None
+    }
+
+    /// Rust that binds `o` and `sz` to a named register's location.
+    ///
+    /// The name is either a fixed register, in which case the location is two
+    /// constants, or a register *operand* — an `attach variables` field — in
+    /// which case it is a lookup on the field's bits. Both reach the same
+    /// `(offset, size)` pair, which is what lets a bit-range write or a
+    /// read-modify-write be emitted once rather than twice.
+    fn reg_loc_binding(&self, name: &str) -> Option<String> {
+        if let Some((off, sz)) = self.reg_loc(name) {
+            return Some(format!("let (o, sz) = ({off:#x}u32, {sz}u8);"));
+        }
+        let a = self.attach_of_field.get(name)?;
+        let idx = self.field_expr(name)?;
+        Some(format!(
+            "let (o, sz) = ATTACH_LOC[{a}][({idx} as usize) & {}];",
+            self.attach_tables[*a].len() - 1
+        ))
+    }
+
+    fn emit_store(&self, d: &Dest, ctx: &SemCtx, value: &str, size: u8, ind: &str) -> String {
+        let mut s = String::new();
+        match d {
+            Dest::Mem { size: sz, addr, .. } => {
+                let a = self.emit_sem(addr, ctx, 4);
+                let _ = writeln!(
+                    s,
+                    "{ind}{{ let ad = ({}) as u32; let v = {value}; \
+                     m.mem_write(ad, {sz}, v); }}",
+                    a.code
+                );
+            }
+            Dest::BitRange { name, lo, size: w } => {
+                let Some(bind) = self.reg_loc_binding(name) else {
+                    let _ = writeln!(s, "{ind}return Flow::Unimplemented;");
+                    return s;
+                };
+                let mask: u64 = if *w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+                // Read-modify-write. The value is hoisted before the read
+                // because it may itself read the machine.
+                let _ = writeln!(
+                    s,
+                    "{ind}{{ {bind} let v = {value}; let old = m.reg_read(o, sz); \
+                     let nv = (old & !({mask:#x}u64 << {lo})) | ((v & {mask:#x}u64) << {lo}); \
+                     m.reg_write(o, sz, nv); }}"
+                );
+            }
+            Dest::Var { name, .. } => {
+                if ctx.locals.contains_key(name) {
+                    let _ = writeln!(s, "{ind}l_{} = trunc({value}, {size});", sanitize(name));
+                    return s;
+                }
+                if let Some((off, rsz)) = self.reg_loc(name) {
+                    let _ = writeln!(
+                        s,
+                        "{ind}{{ let v = {value}; m.reg_write({off:#x}, {rsz}, v); }}"
+                    );
+                    return s;
+                }
+                if let Some(a) = self.attach_of_field.get(name) {
+                    let _ = writeln!(
+                        s,
+                        "{ind}{{ let (o, sz) = ATTACH_LOC[{a}][(f_{} as usize) & {}]; \
+                         let v = {value}; m.reg_write(o, sz, v); }}",
+                        sanitize(name),
+                        self.attach_tables[*a].len() - 1
+                    );
+                    return s;
+                }
+                // Writing to a subtable operand means writing through what it
+                // exported, which in this spec is only `regCxl` exporting a
+                // register. Anything else cannot be a destination.
+                if let Some(code) = self.sub_store(name, ctx, value, ind) {
+                    s.push_str(&code);
+                    return s;
+                }
+                let _ = writeln!(s, "{ind}return Flow::Unimplemented;");
+            }
+        }
+        s
+    }
+
+    /// The `(offset, size)` lookup for a subtable production that exports an
+    /// attached register field, as an expression. `None` if the production
+    /// exports anything else.
+    fn production_reg_loc(&self, p: &Form) -> Option<String> {
+        let Stmt::Export(SemExpr::Var(inner)) =
+            p.semantics.iter().find(|s| matches!(s, Stmt::Export(_)))?
+        else {
+            return None;
+        };
+        let a = self.attach_of_field.get(inner)?;
+        let idx = self.field_expr(inner)?;
+        Some(format!(
+            "ATTACH_LOC[{a}][({idx} as usize) & {}]",
+            self.attach_tables[*a].len() - 1
+        ))
+    }
+
+    /// One subtable production as a Rust block expression yielding its export.
+    ///
+    /// A production is a constructor in its own right: its fields, its
+    /// disassembly actions and its p-code locals all live in *its* scope, not
+    /// the invoking form's, and the invoking form never mentions them. So the
+    /// production is emitted as a nested block that builds its own scope and
+    /// ends in the exported value -- which is the only way the computed
+    /// immediates (`packedimm12` and friends, whose whole content is an action
+    /// over their own fields) can be resolved at all.
+    ///
+    /// `export *:4 x` exports a *location*. Every use of that in this spec is
+    /// a branch target, so the value is the address `x` rather than a load
+    /// from it; a data-position use would mean the load, and there is none.
+    fn production_value(&self, p: &Form, want: u8) -> Option<String> {
+        let ex = p.semantics.iter().find_map(|s| match s {
+            Stmt::Export(e) => Some(e),
+            _ => None,
+        })?;
+        let (prelude, ctx) = self.emit_prelude(p, " ");
+        let mut body = String::new();
+        for st in &p.semantics {
+            match st {
+                Stmt::Export(_) => {}
+                // A production with intra-production control flow would need
+                // the block machinery; the spec has none, and guessing is how
+                // a wrong emulator gets written.
+                Stmt::Label(_) | Stmt::Goto(_) | Stmt::IfGoto { .. } | Stmt::Build(_) => {
+                    return None;
+                }
+                _ => body.push_str(&self.emit_stmt(st, &ctx, " ", &BTreeMap::new())),
+            }
+        }
+        let value = match ex {
+            SemExpr::Mem { addr, .. } => self.emit_sem(addr, &ctx, 4),
+            other => self.emit_sem(other, &ctx, want),
+        };
+        let code = format!("{{{prelude}{body} {} }}", value.code);
+        if code.contains(UNRESOLVED) {
+            return None;
+        }
+        Some(code)
+    }
+
+    /// An if/else chain selecting among a subtable's productions at run time.
+    ///
+    /// Productions of one table are *not* interchangeable: `regCxl`'s two
+    /// productions export `regCxle` and `regCxlo`, different attach groups
+    /// over the same bits, discriminated by `regCxs`. Picking the first
+    /// production would read the wrong register whenever the other applies,
+    /// and the decoder cannot have resolved the choice for us — the invoking
+    /// form's pattern says only "a regCxl goes here".
+    ///
+    /// The last production is the `else` arm: the decoder has already matched
+    /// the instruction, so exactly one production applies, and testing its
+    /// condition again would only add an unreachable fallback.
+    fn production_chain(
+        &self,
+        prods: &[Form],
+        arm: impl Fn(&Form) -> Option<String>,
+    ) -> Option<String> {
+        let (last, rest) = prods.split_last()?;
+        let mut s = String::new();
+        for p in rest {
+            let cond = self.production_cond(p)?;
+            let _ = write!(s, "if {cond} {{ {} }} else ", arm(p)?);
+        }
+        let _ = write!(s, "{{ {} }}", arm(last)?);
+        Some(s)
+    }
+
+    /// A subtable operand used as a destination.
+    ///
+    /// Only register-exporting tables can be destinations. The others export
+    /// a computed immediate or a branch address, and assigning to those is
+    /// meaningless, so `None` becomes an unimplemented form rather than a
+    /// silently dropped write.
+    fn sub_store(&self, name: &str, ctx: &SemCtx, value: &str, ind: &str) -> Option<String> {
+        let st = self.isa.subtable(name)?;
+        let chain = self.production_chain(&st.productions, |p| {
+            self.production_reg_loc(p)
+                .map(|loc| format!("let (o, sz) = {loc}; let v = {value}; m.reg_write(o, sz, v);"))
+        })?;
+        let _ = ctx;
+        Some(format!("{ind}{chain}\n"))
+    }
+
+    /// A subtable operand used as a value: its `export`, from whichever
+    /// production the instruction's bits select.
+    fn sub_value(&self, name: &str, ctx: &SemCtx, want: u8) -> Option<Emitted> {
+        let st = self.isa.subtable(name)?;
+        let _ = ctx;
+        let chain = self.production_chain(&st.productions, |p| self.production_value(p, want))?;
+        // The packed-immediate subtables are a measured point of disagreement
+        // with the vendor toolchain, so both readings go to the machine and it
+        // picks. See `Machine::packed_imm`.
+        let code = match name {
+            "packedimm12" | "notpackedimm12" => {
+                format!("m.packed_imm(({chain}), crate::sub::{name}_vendor_value(hw) as u64)")
+            }
+            _ => format!("({chain})"),
+        };
+        Some(Emitted { code, size: want })
+    }
+
+    /// Emit a semantic expression, with the width it evaluates at.
+    ///
+    /// `want` is the width the context asks for. It decides what `zext` and
+    /// `sext` widen to and what a bare constant's width is, both of which
+    /// SLEIGH takes from context rather than from the expression.
+    fn emit_sem(&self, e: &SemExpr, ctx: &SemCtx, want: u8) -> Emitted {
+        match e {
+            SemExpr::Int(v) => Emitted {
+                code: format!("({:#x}u64)", (*v as u64) & mask_for(want)),
+                size: want,
+            },
+            SemExpr::InstStart => Emitted {
+                code: "(start as u64)".into(),
+                size: 4,
+            },
+            SemExpr::InstNext => Emitted {
+                code: "(next as u64)".into(),
+                size: 4,
+            },
+            SemExpr::Truncate { value, size } => {
+                let v = self.emit_sem(value, ctx, (*size).max(want));
+                Emitted {
+                    code: format!("trunc({}, {size})", v.code),
+                    size: *size,
+                }
+            }
+            SemExpr::Mem { size, addr, .. } => {
+                let a = self.emit_sem(addr, ctx, 4);
+                Emitted {
+                    code: format!("{{ let ad = ({}) as u32; m.mem_read(ad, {size}) }}", a.code),
+                    size: *size,
+                }
+            }
+            SemExpr::BitRange { name, lo, size } => {
+                let Some(bind) = self.reg_loc_binding(name) else {
+                    return Emitted {
+                        code: format!("{UNRESOLVED}/* {name}[{lo},{size}] */ 0u64"),
+                        size: 1,
+                    };
+                };
+                let m: u64 = if *size >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << size) - 1
+                };
+                Emitted {
+                    code: format!("{{ {bind} (m.reg_read(o, sz) >> {lo}) & {m:#x}u64 }}"),
+                    // A bit range is a value that many bits wide, rounded up
+                    // to whole bytes -- one for the psr flags, two for the
+                    // halfword that `movl`/`movh` write.
+                    size: (*size as u16).div_ceil(8).clamp(1, 8) as u8,
+                }
+            }
+            SemExpr::Unary { op, rhs } => {
+                let r = self.emit_sem(rhs, ctx, want);
+                let code = match op {
+                    SemUnOp::Neg => format!("trunc(({}).wrapping_neg(), {})", r.code, r.size),
+                    SemUnOp::BitNot => format!("trunc(!({}), {})", r.code, r.size),
+                    SemUnOp::LogicNot => format!("((({}) == 0) as u64)", r.code),
+                };
+                let size = if matches!(op, SemUnOp::LogicNot) {
+                    1
+                } else {
+                    r.size
+                };
+                Emitted { code, size }
+            }
+            SemExpr::Call { name, args } => self.emit_call(name, args, ctx, want),
+            SemExpr::Binary { op, lhs, rhs } => self.emit_binary(*op, lhs, rhs, ctx, want),
+            SemExpr::Var(name) => self.emit_var(name, ctx, want),
+        }
+    }
+
+    fn emit_call(&self, name: &str, args: &[SemExpr], ctx: &SemCtx, want: u8) -> Emitted {
+        let first = args
+            .first()
+            .map(|a| self.emit_sem(a, ctx, want))
+            .unwrap_or(Emitted {
+                code: "0u64".into(),
+                size: want,
+            });
+        match name {
+            // Values are held zero-extended, so widening without sign is
+            // already done. Saying so explicitly beats emitting a no-op call.
+            "zext" => Emitted {
+                code: format!("trunc({}, {})", first.code, first.size),
+                size: want.max(first.size),
+            },
+            "sext" => Emitted {
+                code: format!("sext({}, {})", first.code, first.size),
+                size: want.max(first.size),
+            },
+            "lzcount" => Emitted {
+                code: format!("lzcount({}, {})", first.code, first.size),
+                size: want,
+            },
+            "abs" => Emitted {
+                code: format!(
+                    "trunc((sext({}, {}) as i64).unsigned_abs(), {})",
+                    first.code, first.size, first.size
+                ),
+                size: first.size,
+            },
+            // A userop in value position. It has no defined result, so the
+            // machine is told it happened and the expression is zero -- the
+            // same answer Ghidra's decompiler shows for an undefined userop.
+            other => {
+                let parts: Vec<String> =
+                    args.iter().map(|a| self.emit_sem(a, ctx, 4).code).collect();
+                Emitted {
+                    code: format!(
+                        "{{ let a = [{}]; m.userop({other:?}, &a); 0u64 }}",
+                        parts.join(", ")
+                    ),
+                    size: want,
+                }
+            }
+        }
+    }
+
+    fn emit_binary(
+        &self,
+        op: SemBinOp,
+        lhs: &SemExpr,
+        rhs: &SemExpr,
+        ctx: &SemCtx,
+        want: u8,
+    ) -> Emitted {
+        use SemBinOp::*;
+        // An operator whose result is not the width of its operands cannot
+        // pass `want` down: a comparison yields one byte and a division yields
+        // the operand width, but in both cases the *operands* are as wide as
+        // the registers and immediates they are. Handing a comparison's
+        // one-byte `want` to a token field truncated the field to one byte and
+        // compared against its low eight bits — which is how
+        // `ifs (rA < #imm1627s)` came to run its then-branch for `1 < -1161`.
+        let narrowing = matches!(
+            op,
+            Eq | Ne
+                | Lt
+                | Le
+                | Gt
+                | Ge
+                | SLt
+                | SLe
+                | SGt
+                | SGe
+                | Div
+                | SDiv
+                | Rem
+                | SRem
+                | LogicAnd
+                | LogicOr
+                | LogicXor
+        );
+        let lwant = if narrowing { WORD } else { want };
+        // Shift counts are not widened to the shifted value's width: `a << 33`
+        // shifts by 33, it does not shift by a 33-byte quantity.
+        let a = self.emit_sem(lhs, ctx, lwant);
+        let rwant = if matches!(op, Shl | Shr | Sar) {
+            WORD
+        } else if narrowing {
+            // SLEIGH requires both operands of a binary operator to have the
+            // same size, so the left one settles it for an immediate that
+            // carries no size of its own.
+            a.size
+        } else {
+            want
+        };
+        let b = self.emit_sem(rhs, ctx, rwant);
+        let w = a.size.max(if matches!(op, Shl | Shr | Sar) {
+            a.size
+        } else {
+            b.size
+        });
+        let cmp = |f: &str| Emitted {
+            code: format!("{f}({}, {}, {w})", a.code, b.code),
+            size: 1,
+        };
+        // Division and remainder share the comparison helpers' shape but not
+        // their width: the quotient is as wide as what was divided.
+        let quot = |f: &str| Emitted {
+            code: format!("{f}({}, {}, {w})", a.code, b.code),
+            size: w,
+        };
+        match op {
+            Add => Emitted {
+                code: format!("trunc(({}).wrapping_add({}), {w})", a.code, b.code),
+                size: w,
+            },
+            Sub => Emitted {
+                code: format!("trunc(({}).wrapping_sub({}), {w})", a.code, b.code),
+                size: w,
+            },
+            Mul => Emitted {
+                code: format!("trunc(({}).wrapping_mul({}), {w})", a.code, b.code),
+                size: w,
+            },
+            Div => quot("div"),
+            SDiv => quot("sdiv"),
+            Rem => quot("rem"),
+            SRem => quot("srem"),
+            Shl => Emitted {
+                code: format!("shl({}, {}, {w})", a.code, b.code),
+                size: w,
+            },
+            Shr => Emitted {
+                code: format!("shr({}, {}, {w})", a.code, b.code),
+                size: w,
+            },
+            Sar => Emitted {
+                code: format!("sar({}, {}, {w})", a.code, b.code),
+                size: w,
+            },
+            And => Emitted {
+                code: format!("(({}) & ({}))", a.code, b.code),
+                size: w,
+            },
+            Or => Emitted {
+                code: format!("(({}) | ({}))", a.code, b.code),
+                size: w,
+            },
+            Xor => Emitted {
+                code: format!("(({}) ^ ({}))", a.code, b.code),
+                size: w,
+            },
+            Eq => Emitted {
+                code: format!(
+                    "((trunc({}, {w}) == trunc({}, {w})) as u64)",
+                    a.code, b.code
+                ),
+                size: 1,
+            },
+            Ne => Emitted {
+                code: format!(
+                    "((trunc({}, {w}) != trunc({}, {w})) as u64)",
+                    a.code, b.code
+                ),
+                size: 1,
+            },
+            Lt => Emitted {
+                code: format!("((trunc({}, {w}) < trunc({}, {w})) as u64)", a.code, b.code),
+                size: 1,
+            },
+            Le => Emitted {
+                code: format!(
+                    "((trunc({}, {w}) <= trunc({}, {w})) as u64)",
+                    a.code, b.code
+                ),
+                size: 1,
+            },
+            Gt => Emitted {
+                code: format!("((trunc({}, {w}) > trunc({}, {w})) as u64)", a.code, b.code),
+                size: 1,
+            },
+            Ge => Emitted {
+                code: format!(
+                    "((trunc({}, {w}) >= trunc({}, {w})) as u64)",
+                    a.code, b.code
+                ),
+                size: 1,
+            },
+            SLt => cmp("slt"),
+            SLe => cmp("sle"),
+            SGt => cmp("sgt"),
+            SGe => cmp("sge"),
+            LogicAnd => Emitted {
+                code: format!("(((({}) != 0) && (({}) != 0)) as u64)", a.code, b.code),
+                size: 1,
+            },
+            LogicOr => Emitted {
+                code: format!("(((({}) != 0) || (({}) != 0)) as u64)", a.code, b.code),
+                size: 1,
+            },
+            LogicXor => Emitted {
+                code: format!("(((({}) != 0) != (({}) != 0)) as u64)", a.code, b.code),
+                size: 1,
+            },
+        }
+    }
+
+    /// Resolve a name: local, register, register operand, immediate operand,
+    /// disassembly-action result, or subtable export, in that order.
+    ///
+    /// The order matters. A local shadows a register of the same name, and an
+    /// action result shadows the field it was computed from -- `imm8` is both a
+    /// field name and an action target in several forms, and reading the field
+    /// would silently use the unshifted bits.
+    fn emit_var(&self, name: &str, ctx: &SemCtx, want: u8) -> Emitted {
+        if let Some(sz) = ctx.locals.get(name) {
+            return Emitted {
+                code: format!("l_{}", sanitize(name)),
+                size: *sz,
+            };
+        }
+        if let Some((off, rsz)) = self.reg_loc(name) {
+            return Emitted {
+                code: format!("m.reg_read({off:#x}, {rsz})"),
+                size: rsz,
+            };
+        }
+        if let Some(a) = self.attach_of_field.get(name) {
+            let sz = self.attach_tables[*a]
+                .iter()
+                .find_map(|n| self.reg_loc(n))
+                .map(|(_, s)| s)
+                .unwrap_or(4);
+            return Emitted {
+                code: format!(
+                    "{{ let (o, s) = ATTACH_LOC[{a}][(f_{} as usize) & {}]; m.reg_read(o, s) }}",
+                    sanitize(name),
+                    self.attach_tables[*a].len() - 1
+                ),
+                size: sz,
+            };
+        }
+        // An action result. Actions are computed as i64; a semantic value is a
+        // sized bit pattern, so it is truncated on the way in.
+        let is_action = ctx.bound.contains_key(name) && self.isa.field(name).is_none();
+        if is_action {
+            return Emitted {
+                code: format!("trunc(v_{} as u64, {want})", sanitize(name)),
+                size: want,
+            };
+        }
+        if let Some(f) = self.isa.field(name) {
+            if f.token.is_some() {
+                return Emitted {
+                    code: format!("trunc(f_{} as u64, {want})", sanitize(name)),
+                    size: want,
+                };
+            }
+        }
+        if let Some(v) = self.sub_value(name, ctx, want) {
+            return v;
+        }
+        // Context fields and anything else the instruction's own bits do not
+        // carry. Reading zero would be a quiet wrong answer, so the form is
+        // marked unimplemented by the caller instead -- see `UNRESOLVED`.
+        Emitted {
+            code: format!("{UNRESOLVED}/* {name} */ 0u64"),
+            size: want,
+        }
+    }
+
     // ───────────────────────── rendering ──────────────────────────────
 
     fn emit_render(&self) -> String {
@@ -751,7 +1928,8 @@ impl<'a> Generator<'a> {
                 // by operand rendering.
                 continue;
             }
-            let expr = self.emit_expr(&a.expr, &bound);
+            let start = format!("((next as i64) - {})", self.isa.resolved_len(c.form));
+            let expr = self.emit_expr_at(&a.expr, &bound, &start);
             let _ = writeln!(s, "{ind}let v_{} : i64 = {};", sanitize(&a.target), expr);
             bound.insert(a.target.clone(), ());
         }
@@ -770,6 +1948,58 @@ impl<'a> Generator<'a> {
             }
         }
         s
+    }
+
+    /// The same extraction as [Generator::bind_field], but as an inline
+    /// expression rather than a `let` binding.
+    ///
+    /// A subtable production's fields are not bound in the invoking form's
+    /// scope — the form never mentions them — so code generated for a
+    /// production has to read the bits itself rather than refer to an
+    /// `f_<name>` that does not exist.
+    fn field_expr(&self, name: &str) -> Option<String> {
+        let f = self.isa.field(name)?;
+        // A context field is not derivable from the instruction's bits.
+        let tok = f.token?;
+        let width = f.width();
+        let mask = (1u32 << width) - 1;
+        let raw = format!("((hw[{tok}] as u32 >> {}) & {mask:#x})", f.lo);
+        Some(if f.signed {
+            format!(
+                "(((({raw} as i32) << {sh}) >> {sh}) as i64)",
+                sh = 32 - width
+            )
+        } else {
+            format!("({raw} as i64)")
+        })
+    }
+
+    /// A Rust `bool` expression that is true when `p`'s pattern holds.
+    ///
+    /// `None` when any term of the pattern cannot be tested from the
+    /// instruction's bits — a context field, or a field this generator does
+    /// not know — because a production selected on an untestable term would
+    /// be selected wrongly, which is worse than refusing.
+    fn production_cond(&self, p: &Form) -> Option<String> {
+        let mut terms = Vec::new();
+        for sg in &p.segments {
+            for c in &sg.constraints {
+                let e = self.field_expr(&c.field)?;
+                let op = match c.cmp {
+                    Cmp::Eq => "==",
+                    Cmp::Ne => "!=",
+                    Cmp::Lt => "<",
+                    Cmp::Le => "<=",
+                    Cmp::Gt => ">",
+                    Cmp::Ge => ">=",
+                };
+                terms.push(format!("({e} {op} {}i64)", c.value));
+            }
+        }
+        if terms.is_empty() {
+            return Some("true".into());
+        }
+        Some(terms.join(" && "))
     }
 
     /// Emit a `let f_<name>` binding that extracts a field from `hw`.
@@ -813,10 +2043,16 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn emit_expr(&self, e: &Expr, bound: &BTreeMap<String, ()>) -> String {
+    /// Emit a disassembly action's expression.
+    ///
+    /// `inst_start` is spelled by the caller because the two generated
+    /// functions have different things in scope: `exec` is handed the
+    /// instruction's own address, while `render` is handed only the following
+    /// one and has to subtract the form's length.
+    fn emit_expr_at(&self, e: &Expr, bound: &BTreeMap<String, ()>, inst_start: &str) -> String {
         match e {
             Expr::Int(v) => format!("{v}i64"),
-            Expr::InstStart => "(next as i64)".into(), // refined below
+            Expr::InstStart => inst_start.to_string(),
             Expr::InstNext => "(next as i64)".into(),
             Expr::Var(n) => {
                 let san = sanitize(n);
@@ -832,15 +2068,15 @@ impl<'a> Generator<'a> {
                 }
             }
             Expr::Unary { op, rhs } => {
-                let r = self.emit_expr(rhs, bound);
+                let r = self.emit_expr_at(rhs, bound, inst_start);
                 match op {
                     UnOp::Neg => format!("({r}).wrapping_neg()"),
                     UnOp::Not => format!("!({r})"),
                 }
             }
             Expr::Binary { op, lhs, rhs } => {
-                let a = self.emit_expr(lhs, bound);
-                let b = self.emit_expr(rhs, bound);
+                let a = self.emit_expr_at(lhs, bound, inst_start);
+                let b = self.emit_expr_at(rhs, bound, inst_start);
                 match op {
                     BinOp::Add => format!("({a}).wrapping_add({b})"),
                     BinOp::Sub => format!("({a}).wrapping_sub({b})"),
@@ -901,6 +2137,70 @@ impl<'a> Generator<'a> {
         };
         let _ = writeln!(s, "{ind}out.imm({var});");
         s
+    }
+}
+
+/// One emitted semantic expression and the width it evaluates at.
+///
+/// The width is not decoration. p-code values are sized bit patterns, and
+/// `sext`, the signed comparisons and the arithmetic shift all need to know
+/// the width of what they are widening from. Losing it is how a byte load of
+/// `0xff` ends up compared as `-1`.
+struct Emitted {
+    code: String,
+    size: u8,
+}
+
+/// What a name can refer to while emitting one constructor's semantics.
+struct SemCtx<'a> {
+    form: &'a Form,
+    /// Names bound as disassembly-action results, from the same pass that
+    /// rendering uses.
+    bound: BTreeMap<String, ()>,
+    /// p-code locals and their declared widths.
+    locals: BTreeMap<String, u8>,
+}
+
+/// Marker left in generated code for a name that could not be resolved.
+///
+/// Emitting `0` for an operand this generator does not understand would be a
+/// confident wrong answer, which is the one outcome worth more than a missing
+/// one. The marker is not valid Rust, so a body containing it is replaced
+/// wholesale by an unimplemented return and the form traps at run time instead.
+const UNRESOLVED: &str = "@@UNRESOLVED@@";
+
+fn mask_for(size: u8) -> u64 {
+    if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (size * 8)) - 1
+    }
+}
+
+/// Collect `local` declarations and sized assignments to names the constructor
+/// does not otherwise bind.
+///
+/// Both introduce a temporary. `local x:4` says so outright; `imm:4 = v` says
+/// it by assigning to a name with a width, which is SLEIGH's implicit
+/// declaration and the form every `packedimm12` production uses.
+fn collect_locals(stmts: &[Stmt], out: &mut BTreeMap<String, u8>) {
+    for st in stmts {
+        match st {
+            Stmt::Local { name, size, .. } => {
+                out.insert(name.clone(), size.unwrap_or(4));
+            }
+            Stmt::Assign {
+                dest:
+                    Dest::Var {
+                        name,
+                        size: Some(sz),
+                    },
+                ..
+            } => {
+                out.insert(name.clone(), *sz);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1317,4 +2617,180 @@ fn emit_ext_forms(forms: &[ExtFormDef]) -> String {
     }
     s.push_str("];\n");
     s
+}
+
+/// Is this form's whole body one add or subtract assigned to a name? If so,
+/// the operator, the destination's name, and the two operands.
+///
+/// Deliberately strict. A body that also stores to memory, branches, or writes
+/// a bit range does more than arithmetic, and which part of it the flag
+/// belongs to would then be a guess. A `Dest::Mem` destination is the
+/// read-modify-write `add [rA+off], #imm`, whose left operand is a loaded
+/// value that cannot be reached without running the load a second time.
+///
+/// Whether the destination is really a register, and four bytes wide, is left
+/// to the caller: that needs the constructor's operand context.
+/// Ghidra's `DisjointPattern::specializes`: whether `a` constrains every bit
+/// `b` does, to the same values.
+///
+/// The extras and guards are the part this cannot express as a bit mask. A
+/// range check or a subtable constraint narrows a pattern just as a fixed bit
+/// does, and SLEIGH folds the subtable's own pattern into the constructor's
+/// before ordering them; here they are separate. The approximation is to
+/// require `a` to have at least as many of each, which is exact when the two
+/// patterns are otherwise identical — the only case where it decides anything,
+/// since a strict mask superset already orders the rest.
+fn specializes(a: &Compiled, b: &Compiled) -> bool {
+    // The group is a separate field here but part of the pattern in SLEIGH.
+    // Without this, forms in different groups — which can never both match —
+    // relate to each other, and a spurious edge delays one of them past a
+    // form it ought to precede.
+    if a.group != b.group {
+        return false;
+    }
+    for t in 0..3 {
+        if a.masks[t] & b.masks[t] != b.masks[t] {
+            return false;
+        }
+        if a.values[t] & b.masks[t] != b.values[t] {
+            return false;
+        }
+    }
+    if a.masks == b.masks && a.values == b.values {
+        // Identical bit patterns: only the extras and guards can separate
+        // them, and a strict "more of each" keeps the relation antisymmetric.
+        return (a.extra.len() > b.extra.len() && a.guards.len() >= b.guards.len())
+            || (a.guards.len() > b.guards.len() && a.extra.len() >= b.extra.len());
+    }
+    true
+}
+
+/// The admissible values of the `counter` context field for a form that drives
+/// a recursive subtable from one of its own token fields.
+///
+/// Returns the token field `counter` is set from and the values of it for
+/// which `name` has any derivation at all. `None` when the form does not set
+/// `counter` from a token field, when the subtable does not constrain
+/// `counter`, or when every value is admissible and a guard would reject
+/// nothing.
+///
+/// The counter source may be set by the form (`pop` at
+/// `pi32v2_ins_stack.sinc:242` sets `counter = ins0003 & 15` and builds
+/// `popreglist3`) or one level down (`:265` builds `poppcregs`, which sets the
+/// same field and builds `popreglist4`). Both are followed.
+fn counter_guard<'a>(isa: &'a Isa, form: &Form, name: &str) -> Option<(&'a Field, Vec<i64>)> {
+    let source = counter_source(isa, form, name, 0)?;
+    let field = isa.field(&source)?;
+    field.token?;
+    let dom = counter_domain(isa, name, 0)?;
+    let hi = 1i64 << field.width().min(16);
+    let values: Vec<i64> = (0..hi).filter(|v| dom.contains(v)).collect();
+    if values.is_empty() || values.len() as i64 == hi {
+        return None;
+    }
+    Some((field, values))
+}
+
+/// The token field `counter` is assigned from, following `counter = f` and
+/// `counter = f & mask`, in `form` or in the subtables it builds.
+fn counter_source(isa: &Isa, form: &Form, name: &str, depth: u8) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    for a in &form.actions {
+        if a.target != "counter" || a.global {
+            continue;
+        }
+        let mut e = &a.expr;
+        while let Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = e
+        {
+            e = match (&**lhs, &**rhs) {
+                (Expr::Int(_), other) | (other, Expr::Int(_)) => other,
+                _ => break,
+            };
+        }
+        if let Expr::Var(v) = e {
+            if isa.field(v).and_then(|f| f.token).is_some() {
+                return Some(v.clone());
+            }
+        }
+    }
+    let st = isa.subtable(name)?;
+    st.productions.iter().find_map(|p| {
+        let sub = p.segments.iter().flat_map(|s| s.subtables.iter()).next()?;
+        counter_source(isa, p, sub, depth + 1)
+    })
+}
+
+/// The values of `counter` for which `name` has a derivation, as the union over
+/// its productions of each one's `counter` constraints, intersected with the
+/// domains of the other subtables it builds.
+///
+/// Self-recursion is not followed: a recursive production's own `counter`
+/// constraint is the guard, and the terminating production covers the
+/// boundary — `poprl3` is `counter < 3` recursing and `counter == 3`
+/// terminating, which is `counter <= 3` either way.
+fn counter_domain(isa: &Isa, name: &str, depth: u8) -> Option<BTreeSet<i64>> {
+    if depth > 8 {
+        return None;
+    }
+    let st = isa.subtable(name)?;
+    let mut any_constraint = false;
+    let mut dom: BTreeSet<i64> = BTreeSet::new();
+    for p in &st.productions {
+        let mut set: BTreeSet<i64> = (0..16).collect();
+        for c in p.segments.iter().flat_map(|s| s.constraints.iter()) {
+            if c.field != "counter" {
+                continue;
+            }
+            any_constraint = true;
+            set.retain(|&v| match c.cmp {
+                Cmp::Eq => v == c.value,
+                Cmp::Ne => v != c.value,
+                Cmp::Lt => v < c.value,
+                Cmp::Le => v <= c.value,
+                Cmp::Gt => v > c.value,
+                Cmp::Ge => v >= c.value,
+            });
+        }
+        for sub in p.segments.iter().flat_map(|s| s.subtables.iter()) {
+            if sub == name {
+                continue;
+            }
+            if let Some(d) = counter_domain(isa, sub, depth + 1) {
+                any_constraint = true;
+                set.retain(|v| d.contains(v));
+            }
+        }
+        dom.extend(set);
+    }
+    match any_constraint {
+        true => Some(dom),
+        false => None,
+    }
+}
+
+fn word_addsub(form: &Form) -> Option<(SemBinOp, &str, &SemExpr, &SemExpr)> {
+    let [
+        Stmt::Assign {
+            dest: Dest::Var { name, size },
+            value: SemExpr::Binary { op, lhs, rhs },
+        },
+    ] = &form.semantics[..]
+    else {
+        return None;
+    };
+    if !matches!(op, SemBinOp::Add | SemBinOp::Sub) {
+        return None;
+    }
+    // An explicit `:N` suffix narrower than a word writes only part of the
+    // register, so the carry out of the full add is not the flag.
+    if matches!(size, Some(n) if *n != WORD) {
+        return None;
+    }
+    Some((*op, name.as_str(), lhs, rhs))
 }

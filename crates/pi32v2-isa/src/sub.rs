@@ -88,6 +88,52 @@ pub fn notpackedimm12_value(hw: &[u16; 3]) -> i64 {
     (!(packedimm12_value(hw) as u32)) as i64
 }
 
+/// `packedimm12` as the **vendor toolchain** reads it.
+///
+/// The specification and `llvm-mc --disassemble` agree on fourteen of the
+/// sixteen selector values and disagree on two:
+///
+/// ```text
+/// imm2427   vendor                             specification
+///   0       imm                                imm                    agree
+///   1       imm<<16 | imm                       imm<<24 | imm<<8       DIFFER
+///   2       imm<<24 | imm<<8                    -- no production --    MISSING
+///   3       imm replicated to four bytes        the same               agree
+///   4..15   ((0x80|imm7) << 24) >> shift        the same               agree
+/// ```
+///
+/// So the specification gives selector 1 the value that belongs to selector
+/// 2, and has no form for selector 2 at all — `pi32d --classify
+/// --pure-sleigh` reports a hole there, and `pi32v2-dis` has to widen that
+/// one subtable guard to get the instruction's *length* back.
+///
+/// Measured exhaustively: `oracle/packedimm12.txt` holds what `llvm-mc`
+/// expands all 4096 (payload, selector) pairs to, and
+/// `the_two_readings_differ_exactly_where_measured` below checks this function
+/// against every one of them — and that the specification's reading differs at
+/// selectors 1 and 2 and nowhere else.
+///
+/// This is here rather than folded into [`packedimm12_value`] because that
+/// one is what the *specification* says, and pi32d's agreement with Ghidra
+/// rests on it staying that way. Only `pi32v2-emu` uses this, and only when
+/// not in faithful mode.
+pub fn packedimm12_vendor_value(hw: &[u16; 3]) -> i64 {
+    let imm1623 = bits(hw[1], 0, 7) as u64;
+    match bits(hw[1], 8, 11) {
+        0 => imm1623 as i64,
+        1 => ((imm1623 << 16) | imm1623) as i64,
+        2 => ((imm1623 << 24) | (imm1623 << 8)) as i64,
+        3 => ((imm1623 << 24) | (imm1623 << 16) | (imm1623 << 8) | imm1623) as i64,
+        // The shifted forms are the specification's, unchanged.
+        _ => packedimm12_value(hw),
+    }
+}
+
+/// `notpackedimm12` as the vendor toolchain reads it.
+pub fn notpackedimm12_vendor_value(hw: &[u16; 3]) -> i64 {
+    (!(packedimm12_vendor_value(hw) as u32)) as i64
+}
+
 pub fn packedimm12(hw: &[u16; 3], _next: u32, out: &mut dyn Sink) {
     out.imm(packedimm12_value(hw));
 }
@@ -339,6 +385,68 @@ mod tests {
     }
 
     // ── packed immediates ──────────────────────────────────────────────
+
+    /// The vendor assembler's answer for all 4096 (payload, selector) pairs,
+    /// one per line, captured once and committed. See the file's own header
+    /// for the command that produced it.
+    fn packed_oracle() -> Vec<u32> {
+        let text = include_str!("../oracle/packedimm12.txt");
+        let v: Vec<u32> = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| u32::from_str_radix(l.trim(), 16).expect("eight hex digits per line"))
+            .collect();
+        assert_eq!(
+            v.len(),
+            4096,
+            "the fixture covers every pair or it is stale"
+        );
+        v
+    }
+
+    /// [`packedimm12_vendor_value`] reproduces `llvm-mc` exactly, and the
+    /// specification's own [`packedimm12_value`] disagrees with it at
+    /// selectors 1 and 2 and nowhere else.
+    ///
+    /// Both halves matter. The first is why `pi32v2-emu` can run compiled code
+    /// at all: a wrong constant here is a wrong answer with no trap to notice
+    /// it. The second is what keeps finding 1 in `docs/UPSTREAM-FINDINGS.md`
+    /// honest — if the specification were wrong somewhere else as well the
+    /// filed patch would be incomplete, and if it stopped being wrong at 1 and
+    /// 2 the finding would be fixed and this test obsolete. Either way the
+    /// claim is pinned rather than remembered.
+    #[test]
+    fn the_two_readings_differ_exactly_where_measured() {
+        let oracle = packed_oracle();
+        let mut spec_disagrees = std::collections::BTreeSet::new();
+        for payload in 0..256u16 {
+            for selector in 0..16u16 {
+                let hw = [0, (selector << 8) | payload, 0];
+                let want = oracle[(payload as usize) * 16 + selector as usize];
+                assert_eq!(
+                    packedimm12_vendor_value(&hw) as u32,
+                    want,
+                    "payload {payload:#04x} selector {selector}"
+                );
+                // The complement form has to track it, or `notpackedimm12`
+                // would be right about the bits and wrong about the value.
+                assert_eq!(
+                    notpackedimm12_vendor_value(&hw) as u32,
+                    !want,
+                    "payload {payload:#04x} selector {selector}, complemented"
+                );
+                if packedimm12_value(&hw) as u32 != want {
+                    spec_disagrees.insert(selector);
+                }
+            }
+        }
+        assert_eq!(
+            spec_disagrees.into_iter().collect::<Vec<_>>(),
+            vec![1, 2],
+            "the specification is supposed to be wrong at selectors 1 and 2, \
+             and right everywhere else"
+        );
+    }
 
     #[test]
     fn packedimm12_literal_form() {

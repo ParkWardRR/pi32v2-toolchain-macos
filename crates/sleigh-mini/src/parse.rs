@@ -114,16 +114,15 @@ impl Parser {
         if t.starts_with("macro ") {
             return self.define_macro(t, &line.src);
         }
+        if t.starts_with("define register") {
+            return self.define_register(t, &line.src);
+        }
 
         // ── declarations a disassembler does not need ──────────────────
         for (prefix, why) in [
             ("define endian", "decoder is little-endian by construction"),
             ("define alignment", "alignment is not a decode constraint"),
             ("define space", "address spaces are a p-code concern"),
-            (
-                "define register",
-                "register names come from attach variables",
-            ),
             // The 21 userops are opaque by definition: `define pcodeop` says
             // only that a name exists. Call sites are kept as
             // [crate::sem::Stmt::UserOp] so a consumer can trap on them, which
@@ -243,6 +242,47 @@ impl Parser {
         self.isa.attaches.push(Attach {
             fields: groups[0].split_whitespace().map(str::to_string).collect(),
             names: groups[1].split_whitespace().map(str::to_string).collect(),
+            src: src.clone(),
+        });
+        Ok(())
+    }
+
+    /// Parse `define register offset=N size=M [ a b c ]`.
+    ///
+    /// `offset` and `size` may appear in either order and `size` may be
+    /// omitted, defaulting to the space's word size of four bytes.
+    fn define_register(&mut self, t: &str, src: &SrcRef) -> Result<(), String> {
+        let head = t
+            .strip_prefix("define register")
+            .ok_or_else(|| format!("{src}: malformed define register"))?;
+        let bracket = head
+            .find('[')
+            .ok_or_else(|| format!("{src}: define register without a name list"))?;
+        let mut offset = None;
+        let mut size = 4u8;
+        for kv in head[..bracket].split_whitespace() {
+            let Some((k, v)) = kv.split_once('=') else {
+                continue;
+            };
+            let n = parse_int(v).ok_or_else(|| format!("{src}: bad {k} value {v:?}"))?;
+            match k {
+                "offset" => offset = Some(n as u32),
+                "size" => size = n as u8,
+                other => return Err(format!("{src}: unknown define register key {other:?}")),
+            }
+        }
+        let offset = offset.ok_or_else(|| format!("{src}: define register without an offset"))?;
+        let groups = bracket_groups(&head[bracket..]);
+        if groups.len() != 1 {
+            return Err(format!(
+                "{src}: define register wants one [..] group, found {}",
+                groups.len()
+            ));
+        }
+        self.isa.registers.push(RegisterBlock {
+            offset,
+            size,
+            names: groups[0].split_whitespace().map(str::to_string).collect(),
             src: src.clone(),
         });
         Ok(())
