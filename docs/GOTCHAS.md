@@ -94,6 +94,28 @@ error: expected identifier, found reserved keyword `gen`
 
 A variable called `gen` compiles fine in edition 2021 and not at all in 2024.
 
+### A fixture that pins a format looks exactly like a test that pins a number
+
+`go/cmd/pi32v2ctl/sweep_test.go` holds a copy of the sweep report and checks
+the parser pulls the right fields out of it. That is a good test of the parse.
+It is not a test of the sweep, because nothing in it runs one — but it contains
+the verdict counts, formatted identically to real output, under a name that
+reads like coverage of them.
+
+So when the sweep's verdicts moved, the fixture did not fail, and nothing else
+was watching: the README had quoted the same two numbers for several releases
+while the real sweep had shifted 3,670,016 encodings from *forced 2-byte* to
+*not an instruction*. The total still came to exactly 2³² and the other four
+rows were unchanged, so the stale pair stayed internally consistent and read as
+correct.
+
+Two habits come out of this. **Pin a number where it is produced, not where it
+is parsed** — `the_published_verdict_counts_are_what_the_sweep_produces` sweeps
+the whole space and asserts each verdict, which costs two seconds. And **say in
+the fixture that it is one**, because the next reader will otherwise assume the
+numbers in it are checked. A test that cannot fail is worse than no test: it
+occupies the place where a real one would have gone.
+
 ## Ghidra
 
 ### Project paths cannot contain a dot-prefixed element

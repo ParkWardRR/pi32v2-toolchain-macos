@@ -14,18 +14,25 @@
 //!
 //! ```text
 //! 4 KiB of /dev/urandom                   recog 0.829
-//! 4 KiB of this repository's README       recog 0.997
+//! 4 KiB of this repository's README       recog 0.999
 //! 4 KiB of the `text` fixture below       recog 0.964
 //! real vendor-compiled code               recog 0.997
 //! ```
 //!
-//! English prose and real compiled code are indistinguishable on this
-//! measurement to three significant figures. "It decodes" is nearly free. It
-//! is not evidence.
+//! English prose does not merely tie with real compiled code on this
+//! measurement — it scores *higher*. "It decodes" is nearly free. It is not
+//! evidence.
 //!
 //! (An earlier draft of this paragraph quoted 94.6% for ASCII English, from a
 //! sample that was not committed and could not be reproduced. The numbers
 //! above are reproducible from the command shown, which is the point.)
+//!
+//! The README row is self-referential and moves when that file is edited: it
+//! read 0.997 until the README was restructured, at which point it became
+//! 0.999 — overtaking real compiled code. Nothing pins it, and nothing should;
+//! it is here as an illustration, and
+//! `recognition_does_not_separate_text_from_code` pins the committed `text`
+//! fixture instead.
 //!
 //! ## What is actually evidence
 //!

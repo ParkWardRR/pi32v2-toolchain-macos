@@ -493,6 +493,32 @@ mod tests {
     }
 
     #[test]
+    fn the_published_verdict_counts_are_what_the_sweep_produces() {
+        // The README and docs/SPEC-COVERAGE.md quote this breakdown. Nothing
+        // pinned it until now, and it drifted: `holes` and `forced2` were
+        // published as 1123971072 / 2962620416 for several releases while the
+        // real sweep had moved 3,670,016 encodings from forced-2-byte to
+        // not-an-instruction. The only other copy of the stale pair lived in
+        // go/cmd/pi32v2ctl/sweep_test.go, which feeds a fixed report string to
+        // the *parser* -- so it pins the output format and can never notice
+        // the counters changing underneath it.
+        //
+        // Deliberately the whole space rather than a sub-range: these exact
+        // numbers are the published claim, and a range that happened to
+        // exclude the drift would reassure without checking anything. It costs
+        // a couple of seconds in `cargo test --release`, which is what CI runs.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let s = sweep_all(threads, 0).stats;
+        assert_eq!(s.holes, 1_127_641_088, "not an instruction");
+        assert_eq!(s.forced2, 2_958_950_400, "forced 2-byte");
+        assert_eq!(s.forced4, 205_075_968, "forced 4-byte");
+        assert_eq!(s.forced6, 1_333_760, "forced 6-byte");
+        assert_eq!(s.tiebreak, 1_966_080, "decided by tiebreak");
+        assert_eq!(s.ambiguous, 0, "undetermined");
+        assert_eq!(s.total(), 1u64 << 32, "the verdicts must partition 2^32");
+    }
+
+    #[test]
     fn the_hoisted_halfword_zero_filter_does_not_change_the_answer() {
         // The `any_hw0` shortcut claims a halfword-0 value no candidate can
         // match contributes 65536 holes. Verified against the unhoisted

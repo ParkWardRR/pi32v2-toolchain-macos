@@ -2,6 +2,60 @@
 
 # Changelog
 
+## Unreleased
+
+**The README, restructured — and one number it had been publishing wrong.**
+
+The file had grown by accretion, one appended section per release, so its
+order reflected the development history rather than anything a reader needs. It
+now opens with what each of the four binaries answers, gathers the four
+independent cross-checks under one heading with a summary table, and states the
+upstream findings once instead of across two overlapping tables.
+
+Fixed, all found while verifying claims rather than while writing prose:
+
+- **The exhaustive sweep's published verdict counts were stale.** "Not an
+  instruction" and "forced 2-byte" were printed as 1,123,971,072 and
+  2,962,620,416; the sweep actually produces 1,127,641,088 and 2,958,950,400 —
+  3,670,016 encodings had moved between those two categories. The other four
+  rows were exact and the total still partitioned 2³², which is why it read as
+  consistent.
+- **Nothing pinned those counts**, which is why they drifted.
+  `the_published_verdict_counts_are_what_the_sweep_produces` now sweeps all 2³²
+  and asserts each verdict exactly, in `cargo test --release` (2 s). The only
+  other copy of the stale pair was `go/cmd/pi32v2ctl/sweep_test.go`, which
+  feeds a frozen report string to the *parser*: it pins the output format and
+  can never notice the counters changing underneath it. It now says so.
+- **The findings count was wrong in the reader's favour.** The README said
+  "sixteen defects, six filed, ten unfiled"; the table has seventeen rows and
+  eleven are unfiled, as `docs/UPSTREAM-FINDINGS.md` has recorded all along.
+- **The quick start did not work.** It said `cargo build --release` and then
+  `./pi32d firmware.bin`, but cargo puts the three Rust binaries in
+  `target/release/`, so the first command succeeded and the fourth failed.
+- **Attribution of how the findings were found was overstated** — 1c and 7–12
+  came out of building the emulator (five of those seven invisible to any
+  listing), 13/14a/15 out of the semantic differential, and only 14b and 16 out
+  of reading. The README had credited the emulator with all eleven.
+- **A self-referential measurement had rotted.** "4 KiB of this README decodes
+  at 99.7%" became 99.9% when the README was rewritten, which breaks the point
+  it was making — prose no longer ties with compiled code, it *beats* it. Said
+  that way now, in the README and in `class.rs`, whose doc comment still
+  concluded the opposite.
+- **The render benchmark was stale and unsourced.** Published as 24.7
+  ns/instruction and 106 MB/s; five runs on the same M4 give 29.9 ns and 94
+  MB/s. The old pair's implied bytes-per-instruction matches no committed
+  input, so it was taken on a file that no longer exists in the repository. Now
+  measured on `crates/pi32v2-fw/testdata/code.bin` with the command quoted, so
+  the next reader can reproduce it rather than trust it.
+- Smaller: `54 of 256 high bytes instead of 220` one sentence before `54/221`;
+  the `$PI32D` lookup described in the wrong order; a six-bit count field
+  described as five-bit, and the `iff` form it wrongly accepted described as a
+  rotate; `pi32fw base`'s region-selection line missing from a transcript.
+
+Also in `docs/GOTCHAS.md`: "A fixture that pins a format looks exactly like a
+test that pins a number", which is how the sweep counts drifted for three
+releases with a green suite.
+
 ## v0.4.0 — 2026-12-13
 
 **Adds a firmware layer.** The repository could compile pi32v2, disassemble it

@@ -8,6 +8,15 @@ import "testing"
 // normally a mistake, and it is only acceptable because the parse is pinned
 // here against the real output format -- including the two columns that
 // previously fooled it.
+//
+// This fixture pins the FORMAT, not the counters. The values below are a
+// frozen snapshot and are deliberately not updated when the sweep's verdicts
+// change: nothing here re-runs the sweep, so this test cannot notice. It did
+// not, either -- `holes` and `forced2` below are stale by 3,670,016 encodings,
+// and the README quoted them for several releases because this looked like a
+// measurement. The real counters are pinned in Rust, by
+// `the_published_verdict_counts_are_what_the_sweep_produces` in
+// crates/pi32v2-dis/src/sweep.rs, which actually sweeps all 2^32.
 const cpuReport = `pi32v2 encoding-space sweep
   spec            e1bd0707874b77b759401555d24839ad43af1267
   forms           322
