@@ -2,6 +2,146 @@
 
 # Changelog
 
+## v0.3.1 — 2026-12-13
+
+**Four more specification defects, three of them fixed.** v0.3.0 shipped with
+fourteen seeds of the semantic differential green. Twenty seeds — 3,471
+programs and 47,881 calls — were not: five of them reported 22 disagreements,
+across two encodings. Chasing those two led to the `gaps -values` report's long
+tail, which had been carrying a third and a fourth defect in plain sight.
+
+### Found upstream
+
+- **The `add` immediate is one 14-bit field read as four unrelated rows**
+  (`pi32v2_ins_arithops.sinc:81/:90/:99/:109`, `ins0411 = 0x10..=0x13`). Four
+  constructors sit side by side and are the four quarters of a single signed
+  fourteen-bit immediate, whose high two bits *are* the low two bits of
+  `ins0411`. Three splice or offset correctly. The fourth reaches for the stock
+  `imm1627s = (0,11) signed` subtable, which throws away the quarter the row is
+  in. Because `sext12(imm)` and `imm - 4096` coincide whenever bit 11 of the
+  field is set, the row is accidentally right for half its encodings and off by
+  exactly +4096 for the other half:
+  `pi32v2ctl gaps -values -deep 0xe130` reports `agree 32768 (50.0000%)`, and
+  the same sweep over each of the three siblings reports `100.0000%`. Over all
+  sixteen `regA` values that is 524,288 wrong encodings out of 1,048,576. The
+  other three uses of `imm1627s` in this specification were swept the same way
+  and are genuinely twelve-bit signed fields, so the claim is this one row.
+  Real Ghidra reproduces it. Finding 13.
+
+  It had been sitting in `pi32v2ctl gaps -values` as `e130  value 4/6` since
+  the first coverage run — one line in a report of several hundred, never
+  chased, because a wrong constant in a listing reads as fine. What forced it
+  was a generated `r = a - 716`, which `clang -O1` folds into `30 e1 d0 04`:
+  the emulator and the host returned different numbers for the same function.
+
+- **`sextra` does not sign-extend** (`pi32v2_ins_logicops.sinc:272`). The
+  signed bitfield extract is its unsigned twin's body with one `sext` added,
+  and that `sext` does nothing: SLEIGH's `sext` extends to the size its context
+  demands, and here the operand is already four bytes and so is the destination
+  register. The two constructors therefore compile to the same p-code, and the
+  signed extract returns its field zero-extended. The bit that needs extending
+  is `len - 1` of the extracted field, which no width in the expression
+  mentions.
+
+  Not an inference: `clang -O1` lowers `((a * c) << 4) >> 5` — an arithmetic
+  shift in C — to the single instruction `sextra(r0, p:1, l:27)`, so the
+  compiler's own choice says it sign-extends. With `a = 1`, `c = -2` the host
+  returns -1 and the specification's reading returns `0x07ffffff`. Wrong
+  whenever the field's top bit is set, for all 32 positions and all 31
+  non-empty lengths. Finding 15, and the second of the two encodings the
+  twenty-seed soak caught.
+
+- **A shift count of zero means a full-width shift**
+  (`pi32v2_ins_shiftrot.sinc`, all eight single-register shifts). A five-bit
+  field cannot express 1..=32, so the hardware spends its zero on the count it
+  could not otherwise reach: `llvm-mc` reads `13 a0` as `r3 = r1 << 32` and
+  `13 a1` as `r3 = r1 << 1`. All eight constructors read the field raw, so the
+  one count that clears the register executes as an identity — and for `qasr`
+  the answer is not zero but the sign bit replicated, so an identity is wrong
+  in a second way. 256 encodings in group 5 and 2,048 in the four-byte form;
+  `gaps -values -deep 0xa000` reports `agree 0 (0.0000%)`. Real Ghidra
+  reproduces it. Finding 14a.
+
+  Reading the four four-byte constructors side by side also turned up
+  finding 14b: line 89 is declared `:lsl` with a `>>` body and line 179 `:qasl`
+  with `s>>`, so 16,384 encodings list as a left shift and execute as a right
+  one. `gaps` does not flag that, because it compares extracted operand values
+  rather than rendered text.
+
+- **The halfword displacement family reads a store as a load**
+  (`pi32v2_ins_loadstore.sinc:285/:331/:650`, and `:275`/`:320`). Found by
+  triaging the same `gaps -values` tail. Three causes in one grid: the load
+  constructors read `imm0000`, one bit of a two-bit displacement field, so
+  `0xd52` decodes as `0xd50`; the `sh` constructor declares a *signed*
+  `imm0002s` whose sign bit is halfword-0 bit 2, which its own `ins0203=0`
+  pins to zero, so 0/256/512/768 replaces 0/256/-512/-256; and the signed half
+  has no `sh` constructor at all while its loads read halfword-1 bit 0 — the
+  store selector — as the displacement's low bit. Every halfword store in that
+  half therefore lists as a load, at an odd address a halfword access cannot
+  have. 326,912 halfword-1 values across eight opcodes, and the same again at
+  `0xfd5_`. Real Ghidra reproduces all three. Finding 16.
+
+  **Not corrected in `pi32emu`.** This is a defect in *which instruction* an
+  encoding is rather than in what a known instruction does, and the
+  specification decodes these encodings — wrongly — rather than leaving a gap,
+  so the extension layer cannot reach it: it can fill a gap but not replace a
+  specification form. `clang --target=pi32v2` emits its halfword stores at
+  `0xd50`/`0xd51`, where the specification is right, so the differential stays
+  green either way — which is the honest limit of a differential whose only
+  program source is one compiler.
+
+### Fixed
+
+- `pi32emu` runs the vendor's reading for all three, and the specification's
+  under `--faithful`. `pi32emu --divergences` now lists **38 forms**, up from
+  29 — nine new entries for three defects, because the sweep reports one per
+  specification form and the shifts are eight constructors of one mistake.
+
+- Three new tests pin the arithmetic to what was measured:
+  `the_add_immediate_is_one_fourteen_bit_field`,
+  `a_shift_count_of_zero_shifts_by_the_whole_width` and
+  `the_signed_extract_extends_from_the_fields_top_bit`. Each also asserts what
+  is *not* claimed — the three correct `add` quarters, every non-zero shift
+  count, and `uextra`, which is run through the specification's own p-code in
+  the same test and must still produce the unsigned answer.
+
+- **A bug in this repository, not upstream: `pi32d` printed `bitset` with no
+  mnemonic.** `pi32v2_ins_bitops.sinc` has `:bitset ...` and `pi32v2.slaspec`
+  has a *context variable* also called `bitset`, and `sleigh-mini` resolves
+  bare identifiers in a constructor's display against the field, subtable and
+  action-target name sets — so the mnemonic resolved to the variable and
+  rendered as nothing. Real Ghidra prints `bitset [r0 + 0x0],r0` for
+  `66 e8 00 00`; `pi32d` printed ` [r0 + 0x0], r0`. Two forms affected, 32,768
+  encodings.
+
+  A root-table constructor's first identifier is its mnemonic and is printed
+  text, never an operand — except when it names a *subtable*, which is SLEIGH's
+  way of letting one constructor stand for a whole table, and which `parainst`
+  and `cdtinst` genuinely use. `resolve_display_operands` now makes exactly
+  that distinction, and the committed IR is regenerated. Guarded by
+  `a_mnemonic_that_names_a_context_variable_is_still_printed`, which also pins
+  `bitclr` next door so an over-applied fix would show, and by
+  `no_form_renders_without_a_mnemonic`, which asserts the general invariant
+  over every specification form the sweep reaches.
+
+- `a_group_other_than_seven_is_never_claimed` renamed to
+  `only_the_three_groups_with_defects_are_claimed` and made exhaustive. It
+  probed one halfword-0 pattern per group and passed for groups 0 and 5 by
+  landing outside both claims — the reassurance it existed to give, which it
+  was not giving. It now sweeps all 8,192 encodings of each unclaimed group.
+
+### Measured
+
+| | v0.3.0, 14 seeds | v0.3.0, 20 seeds | v0.3.1, 30 seeds |
+|---|---|---|---|
+| programs built both ways | 1,804 | 3,471 | 5,209 |
+| calls compared | 24,812 | 47,881 | 71,525 |
+| semantic disagreements | 0 | **22, in 5 seeds** | 0 |
+
+The lesson is in the middle column: a differential is only as strong as the
+number of seeds it was run with, and "zero disagreements" is a statement about
+the programs that were generated, not about the ISA.
+
 ## v0.3.0 — 2026-12-13
 
 **Adds an emulator.** `pi32emu` runs pi32v2 code, with semantics generated from

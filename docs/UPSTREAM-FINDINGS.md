@@ -21,6 +21,10 @@ reproducers. **Filed** — see the status table below.
 | 10 — `je` zero-extends an immediate its `jne` sibling sign-extends | not yet filed |
 | 11 — every register-list row is missing one of its two productions | not yet filed |
 | 12 — the `…reglist4` pop unwinds a frame in the order that scrambles it | not yet filed |
+| 13 — the `add` immediate is one 14-bit field read as four unrelated rows | not yet filed |
+| 14 — a shift count of zero means a full-width shift | not yet filed |
+| 15 — `sextra` does not sign-extend | not yet filed |
+| 16 — the halfword displacement family reads a store as a load | not yet filed |
 
 Findings 1c and 7 to 12 came out of building an emulator rather than a
 disassembler. Five of the seven are invisible to a listing — the mnemonic is
@@ -844,6 +848,374 @@ build rlpopreg; }`, the mirror of `pshrl4`. In row `0x43_`, move
 then has to be used for the `ins0003 <= 3` constructor
 [finding 11](#11-every-register-list-row-is-missing-one-of-its-two-productions)
 asks for.
+
+---
+
+## 13. The `add` immediate is one 14-bit field read as four unrelated rows
+
+`pi32v2_ins_arithops.sinc:81`, `:90`, `:99`, `:109` — `ins0411 = 0x10..=0x13`.
+
+Four constructors sit side by side in the file, and they are the four quarters
+of a single signed fourteen-bit immediate: the low twelve bits are halfword-1
+bits 0..=11 and the high two are halfword-0 bits 4..=5 — which is to say the
+low two bits of `ins0411` itself. Three of the four are right. Measured against
+`llvm-mc` with the twelve-bit field held at `0x400`:
+
+| `ins0411` | bits 4..=5 | vendor | specification | |
+| --- | --- | --- | --- | --- |
+| `0x10` | `00` | `+0x400` | `imm1627` | agrees |
+| `0x11` | `01` | `+0x1400` | `imm1627 + 4096` | agrees |
+| `0x12` | `10` | `-0x1c00` | `-(((imm1627 \| (imm0405<<12))^0x3fff)+1)` | agrees |
+| `0x13` | `11` | `-0xc00` | `imm1627s` | **wrong** |
+
+Line 99 builds its quarter the general way, out of `imm1627` spliced with
+`imm0405`. Line 90 reaches for the stock
+
+```
+imm1627s = (0,11) signed
+```
+
+subtable instead, which sign-extends twelve bits and so throws away the quarter
+the row is in. The correct value for this row is `imm1627 - 4096`, always in
+`-4096..=-1` and never positive.
+
+`sext12(imm)` and `imm - 4096` are the same number whenever bit 11 of the field
+is set, so the row is accidentally right for half its encodings and off by
+exactly +4096 for the other half:
+
+```
+$ pi32v2ctl gaps -values -deep 0xe130
+    agree                32768  (50.0000%)
+    operand value        32768  across 1 opcodes
+    e130   value 32768  r0 = r0 + -4096  [4B]   add r0, r0, #0x0  [4B]
+```
+
+The same sweep over the three siblings reports `agree 65536 (100.0000%)` for
+each. Over all sixteen `regA` values the row is 524,288 wrong encodings out of
+1,048,576.
+
+Ghidra reproduces it, on the commit `pi32d`'s tables were generated from:
+
+```
+  addr      bytes              pi32d                   ghidra
+  00000000  30 e1 00 00        add r0, r0, #0x0        add r0,r0,#0x0      (vendor: -4096)
+  00000008  30 e1 00 04        add r0, r0, #0x400      add r0,r0,#0x400    (vendor: -3072)
+  0000000c  30 e1 ff 07        add r0, r0, #0x7ff      add r0,r0,#0x7ff    (vendor: -2049)
+  00000010  30 e1 00 08        add r0, r0, #-0x800     add r0,r0,#-0x800   (vendor: -2048, agrees)
+  00000014  30 e1 ff 0f        add r0, r0, #-0x1       add r0,r0,#-0x1     (vendor: -1, agrees)
+  00000018  20 e1 00 04        add r0, r0, #-0x1c00    add r0,r0,#-0x1c00  (vendor: -7168, agrees)
+```
+
+The other three uses of `imm1627s` in this specification — the `+=` to memory
+at `arithops.sinc:128` and the two conditional-block rows at
+`ifthenelse.sinc:9` and `:157` — were swept the same way and are genuinely
+twelve-bit signed fields. `gaps -values -deep` reports `100.0000%` agreement
+for all three. The defect is this one row.
+
+**Suggested fix.** Give line 90 the same disjoint-field treatment line 99
+already has:
+
+```
+:add regA, eregA, #imm14n is group=7 & ins0411=0x13 & regA ; eregA & imm1627
+[ imm14n = imm1627 - 4096; ]
+{
+    regA = eregA + imm14n;
+}
+```
+
+Or, better, collapse all four rows into one constructor over `ins0411=0x10` with
+`imm0405` free and the immediate built once, which is what the hardware does.
+
+**How it was found.** `pi32v2ctl gaps -values` had been listing this row as
+`e130  value 4/6` all along, one line in a report of several hundred; nobody
+chased it, because a wrong constant in a listing is easy to read past. What
+forced it was execution: a generated `r = a - 716` compiled at `-O1` to
+`30 e1 d0 04` after clang folded a shift, and `pi32v2ctl exec` found the
+emulator and the host computing different answers for the same function. A
+disassembler can ship a wrong constant for years; a simulator cannot.
+
+---
+
+## 14. A shift count of zero means a full-width shift
+
+`pi32v2_ins_shiftrot.sinc:26`, `:81`, `:132`, `:163` (two bytes) and `:50`,
+`:89`, `:140`, `:179` (four bytes).
+
+### a. The count field is biased, and read raw
+
+A five-bit field cannot express 1..=32, so the hardware spends its zero on the
+count it could not otherwise reach:
+
+```
+$ llvm-mc --disassemble --triple=pi32v2
+13 a0        ->  r3 = r1 << 32
+13 a1        ->  r3 = r1 << 1
+13 a2        ->  r3 = r1 << 2
+13 b0        ->  r3 = r1 << 16
+```
+
+Every constructor reads the field raw, so the one count that matters most —
+the one that clears the register — executes as an identity:
+
+```
+  addr      bytes        pi32d                ghidra            llvm-mc
+  00000000  13 a0        lsl r3, r1, 0x0      lsl r3,r1,0x0     r3 = r1 << 32
+  00000004  93 a0        lsr r3, r1, 0x0      lsr r3,r1,0x0     r3 = r1 >> 32
+  00000008  1b a0        qasl r3, r1, 0x0     qasl r3,r1,0x0    r3 = r1 <<< 32
+  0000000c  9b a0        qasr r3, r1, 0x0     qasr r3,r1,0x0    r3 = r1 >>> 32
+```
+
+Group 5 is these four forms and nothing else — halfword-0 bit 7 picks the
+direction and bit 3 the arithmetic variant — so the affected set is exactly
+`0xa000..=0xa0ff`: **256 encodings**, eight destinations by eight sources by
+four operators.
+
+The four-byte form at `ins0011=0x1c0` splices the same field out of two pieces,
+`imm6 = (imm2425 << 4) | imm1619`. `imm2425` only reaches {0,1} — 2 and 3 are
+`pfetch` and `rep` — so it is the same 1..=31-plus-32 field rather than the six
+bits it looks like:
+
+```
+$ pi32v2ctl gaps -values -deep 0xe1c0
+    agree                31744  (48.4375%)
+    operand value         1024  across 1 opcodes
+```
+
+1024 at `0xe1c0` and the same 1024 at `0xf1c0`, halfword-0 bit 12 being free.
+**2,304 encodings in total.**
+
+`qasr`'s answer is not zero but the sign bit replicated, so for the arithmetic
+right shift an identity is wrong in a second way.
+
+**Suggested fix.** Debias the field where it is read, in both widths:
+
+```
+:lsl regAl, regBl, shamt is group=5 & ins0707=0 & ins0303=0 & regAl & regBl & imm0812
+[ shamt = (imm0812 == 0) ? 32 : imm0812; ]
+```
+
+SLEIGH has no conditional in a disassembly action, so in practice this wants
+two constructors per operator — one with `imm0812=0` and the count written as
+a literal 32, one with `imm0812 != 0` — or a `shamt` subtable with those two
+productions, which is tidier and is the shape the specification already uses
+for `packedimm12`.
+
+### b. Two of the four-byte operators list as their left-shift siblings
+
+The same file, independently of the count:
+
+```
+  addr      bytes              pi32d                 llvm-mc
+  00000000  c0 e1 01 08        lsl r0, r0, 0x1       r0 = r0 >> 1
+  00000004  c0 e1 01 0c        qasl r0, r0, 0x1      r0 = r0 >>> 1
+```
+
+Line 89 is declared `:lsl` and its body is `>>`; line 179 is declared `:qasl`
+and its body is `s>>`. The semantics are right and only the display name is
+wrong, so a listing shows a left shift where the program shifts right —
+16,384 encodings across the two halfword-0 values. `pi32v2ctl gaps` does not
+flag these, because it compares extracted operand values rather than rendered
+text; they were found by reading the four constructors side by side after (a).
+
+**Suggested fix.** Rename `:lsl` to `:lsr` at line 89 and `:qasl` to `:qasr` at
+line 179, matching the two-byte forms at lines 81 and 163 which have it right.
+
+---
+
+## 15. `sextra` does not sign-extend
+
+`pi32v2_ins_logicops.sinc:272`.
+
+The signed bitfield extract is its unsigned twin's body with one `sext` added:
+
+```
+:uextra regA, eregA, imm2327, imm1822 is ... & imm1617=0 ...
+{
+    dmask = ((1 << imm1822) - 1) & 0xffffffff;
+    smask = (dmask << imm2327) & 0xffffffff;
+    regA =      (eregA & smask) >> imm2327;
+}
+
+:sextra regA, eregA, imm2327, imm1822 is ... & imm1617=1 ...
+{
+    ... identical ...
+    regA = sext((eregA & smask) >> imm2327);
+}
+```
+
+and that `sext` does nothing. SLEIGH's `sext` extends to the size its context
+demands; here the operand is already four bytes and so is the destination
+register, so the two constructors compile to the same p-code and the signed
+extract returns its field zero-extended. The bit that needs extending is
+`len - 1` of the *extracted field*, which no width in the expression mentions.
+
+**This one is not an inference.** `clang --target=pi32v2 -O1` lowers
+`((a * c) << 4) >> 5` — an arithmetic shift in C — to a single instruction:
+
+```
+0000001a <arith4>:
+      1a: 10 1b          r0 *= r1
+      1c: b0 e1 ed 00    r0 = sextra(r0, p:1, l:27)
+      20: 80 00          rts
+```
+
+so the compiler's own choice of this instruction is the statement that it
+sign-extends. With `a = 1`, `c = -2` the register holds `0xfffffffe`, the host
+returns -1, and the specification's reading returns `0x07ffffff`. Every bit
+above the field is wrong whenever the field's top bit is set, which is half the
+inputs, for all 32 positions and all 31 non-empty lengths.
+
+**Suggested fix.** Extract into a sized temporary and let `sext` have something
+to extend:
+
+```
+    local field:4 = (eregA & smask) >> imm2327;
+    regA = (field << (32 - imm1822)) s>> (32 - imm1822);
+```
+
+or, if a variable shift in the body is unwelcome, give `sextra` a `len`
+subtable whose productions carry the width as a literal.
+
+A `len` of zero is left alone here. The field is empty, there is no bit to
+extend from, and whether the hardware reads zero as zero or — as the shift
+count in [finding 14](#14-a-shift-count-of-zero-means-a-full-width-shift) does
+— as the full width is not something any oracle available here can answer.
+
+---
+
+## 16. The halfword displacement family reads a store as a load
+
+`pi32v2_ins_loadstore.sinc:285` (`lh.z`), `:331` (`lh.s`), `:650` (`sh`), and
+`:275`/`:320` (the two post-increment rows).
+
+Eight opcodes, one grid. Halfword-0's low three bits carry the displacement's
+high bits and the load's signedness; halfword-1 bit 0 says whether the
+instruction is a load or a store:
+
+| `ins0011` | sign | halfword-1 bit 0 = 0 | bit 0 = 1 |
+| --- | --- | --- | --- |
+| `0xd50` | `(u)` | `rA = h[rB+0]` | `h[rB+0] = rA` |
+| `0xd51` | `(u)` | `rA = h[rB+256]` | `h[rB+256] = rA` |
+| `0xd52` | `(u)` | `rA = h[rB-512]` | `h[rB-512] = rA` |
+| `0xd53` | `(u)` | `rA = h[rB-256]` | `h[rB-256] = rA` |
+| `0xd54` | `(s)` | `rA = h[rB+0]` | `h[rB+0] = rA.h` |
+| `0xd55` | `(s)` | `rA = h[rB+256]` | `h[rB+256] = rA.h` |
+| `0xd56` | `(s)` | `rA = h[rB-512]` | `h[rB-512] = rA.h` |
+| `0xd57` | `(s)` | `rA = h[rB-256]` | `h[rB-256] = rA.h` |
+
+0, +256, -512, -256 is a **signed two-bit field at weight 256** — the same
+shape as [finding 13](#13-the-add-immediate-is-one-14-bit-field-read-as-four-unrelated-rows)'s
+quarters, one opcode nibble over. The remaining displacement is in halfword-1,
+weighted 2, 4, 8 from bits 1..=3 and 16, 32, 64, 128 from bits 8..=11; that
+part the specification reads correctly.
+
+### a. The loads read one bit of a two-bit field
+
+```
+:lh.z eregA, [eregB + imm9] is ... & ins0203=0 & imm0000 ; ... & imm2427 & eregB & imm1619
+[ imm9 = (imm0000 << 8) | (imm2427 << 4) | imm1619; ]
+```
+
+`imm0000` is `(0,0)` — halfword-0 bit 0 alone. Bit 1 is left unconstrained and
+unread, so `0xd52` decodes as `0xd50` and `0xd53` as `0xd51`:
+
+```
+  bytes              pi32d / ghidra          llvm-mc
+  52 ed 00 00        lh.z r0, [r0 + 0x0]     r0 = h[r0+-512] (u)
+  53 ed 00 00        lh.z r0, [r0 + 0x100]   r0 = h[r0+-256] (u)
+```
+
+`lh.s` at line 331 is the same constructor with `ins0203=1` and has the same
+`imm0000`.
+
+### b. The store's signed field has its sign bit constrained away
+
+```
+:sh eregA, [eregB + imm9s] is ... & ins0203=0 & imm0002s ; ... & imm1719 & imm1616=1
+[ imm9s = (imm0002s << 8) | (imm2427 << 4) | (imm1719 << 1); ]
+```
+
+This one gets the halfword-1 side right — `imm1616=1` pins the store bit and
+`imm1719 << 1` reads the rest — and it *declares* a signed displacement. But
+`imm0002s` is `(0,2) signed`, so its sign bit is halfword-0 bit 2, and this
+constructor's own `ins0203=0` forces that bit to zero. The field can therefore
+never be negative:
+
+```
+  bytes              pi32d / ghidra          llvm-mc
+  52 ed 01 00        sh r0, [r0 + 0x200]     h[r0+-512] = r0
+  53 ed 01 00        sh r0, [r0 + 0x300]     h[r0+-256] = r0
+```
+
+0, 256, 512, 768 where the vendor has 0, 256, -512, -256 — the upper half off
+by 1024. The field wanted is `imm0001s`, `(0,1) signed`, which this
+specification already declares and already uses in `jaddr12`.
+
+### c. The signed half has no store at all, and the loads swallow its selector
+
+For `ins0203=1` there is no `sh` constructor. Combined with (a) — the loads
+reading `imm1619`, halfword-1 bits 0..=3, *including* bit 0 — every halfword
+store in the signed half lists as a load:
+
+```
+  bytes              pi32d / ghidra          llvm-mc
+  54 ed 01 00        lh.s r0, [r0 + 0x1]     h[r0+0] = r0.h
+  56 ed 01 00        lh.s r0, [r0 + 0x1]     h[r0+-512] = r0.h
+  d4 ed 01 00        lh.s r0, [r0++=0x1]     h[r0++=0] = r0.h
+  d0 ed 01 00        lh.z r0, [r0++=0x1]     h[r0++=0] = r0
+```
+
+A read where the program writes, at an odd address a halfword access cannot
+have — and the odd displacement is the tell, since `imm1719 << 1` in the store
+constructor says the real field is even.
+
+The post-increment rows `0xdd1..=0xdd3` and `0xdd5..=0xdd7` are *not* affected:
+this repository's `pi32v2ctl derive` reconstructed them from the vendor
+assembler, stores included, so only the two rows the specification itself owns
+are wrong there.
+
+Measured, as the share of each opcode's 65,536 halfword-1 values that agree
+with `llvm-mc` including operands:
+
+```
+$ for h in ed50 ed51 ed52 ed53 ed54 ed55 ed56 ed57; do pi32v2ctl gaps -values -deep 0x$h; done
+    ed50  100.0000%     ed54   50.0000%
+    ed51  100.0000%     ed55   50.0000%
+    ed52    0.3906%     ed56    0.0000%
+    ed53    0.3906%     ed57    0.3906%
+```
+
+326,912 halfword-1 values across the eight, and the same again at `0xfd5_`,
+halfword-0 bit 12 being free.
+
+**Suggested fix.** Three edits, all of them small:
+
+1. In both load constructors, `imm0000` → `imm0001s` and `imm1619` →
+   `imm1719`, with the shift the store already uses and `imm1616=0` added:
+
+   ```
+   :lh.z eregA, [eregB + imm9s] is ... & imm0001s ; ... & imm1719 & imm1616=0
+   [ imm9s = (imm0001s << 8) | (imm2427 << 4) | (imm1719 << 1); ]
+   ```
+
+2. In the `sh` constructor, `imm0002s` → `imm0001s`, so the sign bit is bit 1
+   rather than the bit `ins0203` has already spent.
+
+3. Add the missing `sh` with `ins0203=1`, writing `eregA:2` the same way.
+
+The post-increment rows at lines 275 and 320 need (1) and (3) too; their
+displacement has no high bits, so (2) does not arise.
+
+**Not corrected in `pi32emu`.** Unlike findings 7–15 this is a defect in *which
+instruction* an encoding is, not in what a known instruction does, and the
+specification does decode these encodings — wrongly — rather than leaving a
+gap. This repository's extension layer can fill a gap but cannot replace a
+specification form, so closing it needs that mechanism first. `clang
+--target=pi32v2` does not reach the wrong half: it emits stores at `0xd50`
+and `0xd51`, where the specification is right, and loads with halfword-1 bit 0
+clear. The thirty-seed semantic differential therefore stays green either way —
+which is the honest limit of a differential whose only program source is one
+compiler.
 
 ---
 

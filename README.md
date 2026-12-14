@@ -11,7 +11,7 @@
 [![fuzz](https://img.shields.io/badge/differential%20fuzz-303k%20instructions%20%C2%B7%200%20disagreements-brightgreen)](#differential-fuzzing)
 [![sweep](https://img.shields.io/badge/encoding%20space-4.29G%20swept%20exhaustively-brightgreen)](#the-exhaustive-sweep)
 [![emulator](https://img.shields.io/badge/emulator-semantics%20from%20the%20spec%27s%20own%20p--code-brightgreen)](#the-emulator)
-[![semantic differential](https://img.shields.io/badge/semantic%20differential-24.8k%20calls%20%C2%B7%200%20disagreements-brightgreen)](#the-semantic-differential)
+[![semantic differential](https://img.shields.io/badge/semantic%20differential-71.5k%20calls%20%C2%B7%200%20disagreements-brightgreen)](#the-semantic-differential)
 
 [![Rust](https://img.shields.io/badge/decoder-Rust%20%2B%20ARM%20NEON-orange?logo=rust&logoColor=white)](#architecture)
 [![Go](https://img.shields.io/badge/CLI-Go%20%C2%B7%20zero%20deps-00ADD8?logo=go&logoColor=white)](#architecture)
@@ -424,15 +424,31 @@ arguments, and requires the same answer.
   pi32emu and this host agree on every call compared.
 ```
 
-Across fourteen seeds: **1,804 programs, 24,812 calls compared, zero
-disagreements.** The skipped programs are the ones whose signature the harness
-cannot compare a word at a time; they are still decoded, just not run.
+Across thirty seeds at `-n 200`: **5,209 programs, 71,525 calls compared, zero
+disagreements**, with 7 calls trapped. The skipped programs are the ones whose
+signature the harness cannot compare a word at a time; they are still decoded,
+just not run.
+
+That number is load-bearing in both directions. Fourteen seeds were green when
+v0.3.0 shipped; twenty found 22 disagreements across two encodings, and chasing
+those two led to two more defects in the coverage report's long tail. "Zero
+disagreements" is a statement about the programs that were generated, never
+about the ISA.
 
 Both sides compile with `-fwrapv`. Without it the generated programs overflow
 signed arithmetic, `(r * c) / c` folds to `r` under one optimiser and not the
 other, and the differential reports a disagreement that is nobody's bug.
 
-This is what found the defects below. Five of them are invisible to a listing:
+This is what found the defects below. In every one of them the mnemonic and the
+length are right, so no amount of comparing listings reaches them; in four —
+the carry flag, `jbe`, the `…reglist4` pop and `sextra` — even the operands are
+right and only the p-code is wrong, so *nothing* printed is wrong at all. Two
+of the rest had been sitting in `gaps -values` since the first coverage run,
+two lines in a report of 22,439 — most of which is `llvm-mc` writing
+`[r0+0] &= ~(1 << r0)` where the specification writes `bitclr`, a syntax
+difference in an instruction both decode correctly. A constant off by 4096, or
+printed as `0x0` instead of 32, looks exactly like that noise until a program
+computes with it:
 
 | found by running, not reading | what it cost |
 |---|---|
@@ -443,6 +459,9 @@ This is what found the defects below. Five of them are invisible to a listing:
 | every register-list row is missing one of its two productions | `[--sp] = {r6-r4}`, the prologue of any function that uses r4 upwards, decodes to nothing — 37 encodings, and Ghidra decodes none of them |
 | the `…reglist4` pop unwinds a frame in the order that scrambles it | `push {rets, r4-rX}` and its matching `pop` rotate the registers instead of restoring them |
 | the inline `bitmask` splices its payload one byte too high | every constant that form loads is 256× too large |
+| the `add` immediate is one 14-bit field read as four unrelated rows | half of one row's 1,048,576 encodings add exactly 4096 too much — `r - 716` returns the wrong number |
+| `sextra` does not sign-extend — its `sext` has nothing to extend | the signed bitfield extract returns its field zero-extended, so `((a * c) << 4) >> 5` loses its sign |
+| a shift count of zero means a full-width shift, and is read as zero | the one count that clears a register executes as an identity, in 2,304 encodings |
 
 ### Where it deliberately does not follow the specification
 
@@ -525,7 +544,7 @@ NOTICE.md                     upstream attribution and licences
 ## Testing
 
 ```sh
-cargo test --release            # 246 tests
+cargo test --release            # 349 tests
 (cd go && go test ./...)        # 111 tests
 ./pi32v2ctl verify              # 36/36 against the vendor's own decoder
 ./pi32v2ctl exec -n 150          # the emulator against the same C on this host
@@ -545,6 +564,9 @@ Tests worth knowing about, because they encode things that were wrong at some po
 - `no_bucket_puts_a_form_after_one_it_specializes` — SLEIGH's real pattern ranking, as an invariant over the generated buckets rather than a property of the sort that produced them.
 - `the_override_agrees_with_the_specification_except_where_listed` — every encoding of the measured grids *and* all five register-list rows, run both through the specification's p-code and through the extension layer, over operands that reach both outcomes of every comparison. Any form that differs must be named in `DEFECTS`; its companion requires each named form to actually differ at its own witness, so neither list can be padded.
 - `the_rets_lists_mirror_each_other` — `push {rets, …}` then `pop {rets, …}`, every nibble of both rows, must restore what it saved. The specification's order rotates them.
+- `the_add_immediate_is_one_fourteen_bit_field` — the four `add` rows `ins0411=0x10..=0x13` are quarters of one signed fourteen-bit immediate, pinned to ten values measured off `llvm-mc`. It also asserts the override claims *only* the top quarter: a handler that widened to the family would silently re-break the three rows the specification gets right.
+- `the_signed_extract_extends_from_the_fields_top_bit` — `sextra` against eight positions and lengths, each case also run through `uextra`'s *specification* p-code in the same test, which must still produce the unsigned answer. The two constructors differ by one `sext` that does nothing, so a fix that reached both would be invisible without the control.
+- `only_the_three_groups_with_defects_are_claimed` — all 8,192 encodings of each instruction group this module must never touch. Its predecessor probed one pattern per group and passed for the two groups that *are* claimed by landing outside both, which is precisely the reassurance it was there to give.
 - `extensions_never_change_a_specification_decode` — all 65,536 halfword-0 values against four fillers: wherever the specification has an answer, adding the derived forms must not change it. Its companion requires them to fire *somewhere*, so it cannot pass by the table being empty.
 - `TestAWrongExpandedImmediateIsStillRejected` and `TestAWrongCountFieldIsStillRejected` — synthetic instruction sets that are non-linear in a way no rule here describes, including one that follows the specification's own mistaken `packedimm12` selector. The derivation must reject them, or its verification gate is decorative.
 - `TestTheTwoStatementsOfTheRuleAgree` — the expanded immediate stated twice, once as arithmetic and once as a table of bit positions, checked against each other over all 65,536 halfwords. The Rust twin is pinned to the same measured values, so the two implementations cannot drift apart.
@@ -556,6 +578,7 @@ Full list in [docs/GOTCHAS.md](docs/GOTCHAS.md). The ones that cost the most tim
 
 - **SLEIGH does not rank patterns by how many bits they constrain.** It ranks them by *specialization* — a partial order — and leaves unrelated patterns in source order. Counting bits invents an order where there is none and inverts it where the more specific pattern happens to constrain fewer, which is how a conditional branch came to disassemble as a load for 422 encodings. Two traps inside the fix: insertion sort is not a topological sort, and the instruction group is part of the pattern.
 - **A push and its pop have to be read as a pair.** `pushreg` pre-decrements, `popreg` post-increments, so their orders must be opposite for a frame to round-trip, and each constructor read on its own looks fine either way. The test that catches it is a round trip with distinct values in every register — the first attempt here read as an identity because both registers held the same uninitialised poison.
+- **A count field one bit short of its range is biased, and a `sext` between equal widths is a copy.** Five bits reach 0..31 and a shift count needs 1..32, so the hardware spends its zero on 32 — and every shift constructor reads it raw, making the one count that clears a register an identity. Next door, `sextra`'s body is `uextra`'s plus one `sext` whose operand and destination are both four bytes, so the signed bitfield extract returns its field zero-extended. Both are invisible in a listing: one prints a boring `0x0`, the other prints the right mnemonic.
 - **`git rev-parse HEAD` in a directory that is not a checkout walks up** and cheerfully reports an enclosing repository's commit. This made an unverified Ghidra module look verified; the check now hashes file contents.
 - **`llvm-objdump` has no `-b binary`** — that is GNU objdump. Raw blobs have to become object files first — and if you reassemble them with `.byte`, the result lands at address 0, so every `call` and `goto` resolves against 0 and no target means anything. Fine for a boundary comparison, useless for *reading* firmware; place the window at its real load address with a linker script instead.
 - **A compressed firmware member answers a string search with silence**, which is indistinguishable from the string being absent. JieLi marks them with flags bit `0x40`. This one produced a confidently wrong published conclusion before it was caught: enumerate members, check the flag, search the decoded form.

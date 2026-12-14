@@ -327,6 +327,131 @@ not a reading. It also wants distinct values in every register: the first
 attempt here looked like an identity because the two registers involved both
 held the emulator's uninitialised-register poison.
 
+### Adjacent constructors can be quarters of one field, and only one is wrong
+
+`add regA, eregA, #imm` occupies `ins0411 = 0x10..=0x13`, four constructors in
+twenty-eight lines of one file. They are not four addressing modes: they are
+the four quarters of one signed fourteen-bit immediate, whose top two bits
+*are* the low two bits of `ins0411`. Three splice or offset correctly. The
+fourth reaches for the stock twelve-bit signed subtable, which throws away the
+quarter the row is in — and because `sext12(imm)` and `imm - 4096` coincide
+whenever bit 11 is set, it is right for half its encodings and off by exactly
+4096 for the other half.
+
+Two things to take from it. First, when a selector field's low bits also feed
+an immediate, read all of its values together: one row's constructor is only
+checkable against its siblings. Second, a defect that is right half the time is
+the hardest kind to notice — a spot check lands on the agreeing half with even
+odds, and `pi32v2ctl gaps -values -deep` over the whole halfword is what makes
+the 50% visible.
+
+### A wrong constant in a listing survives review; a wrong answer does not
+
+This one had been in `pi32v2ctl gaps -values` output as `e130  value 4/6` for
+the entire life of this repository, one line in a report of several hundred.
+Nobody chased it. What forced it was `pi32v2ctl exec`: a generated `r = a - 716`
+compiled to that encoding and the emulator returned a different number than the
+host.
+
+A decoder's output is prose, and prose with one wrong digit reads as fine. An
+emulator's output is a number that is either equal or not. If a project has a
+long tail of "operand value" findings it has not triaged, running the code is
+the cheapest triage there is.
+
+What makes that tail hard to triage is worth knowing too. `gaps -values`
+compares the *numbers* in the two renderings, as a sorted multiset of
+magnitudes, because the two syntaxes are different by design and their text can
+never be compared directly. But `llvm-mc` writes expressions, and an expression
+carries literals that are not operands: `[r0+0] &= ~(1 << r0)` yields `{0, 1}`
+where `bitclr [r0 + 0x0], r0` yields `{0}`, and the two disagree about an
+instruction they both decode correctly. Most of the 56,934 flagged probes are
+that. A real wrong constant is in there, indistinguishable by shape from the
+noise — which is the argument for the differential, not against the sweep.
+
+### A count field that cannot express its own maximum is biased
+
+Five bits reach 0..31; a shift count needs 1..32. The hardware resolves that
+the only way it can — zero means 32 — and every constructor in
+`pi32v2_ins_shiftrot.sinc` reads the field raw, so the one count that clears
+the register executes as an identity. The 64-bit pair shift in this repository
+already had `if imm6 == 0 { 64 }` for exactly this reason; the single-register
+shifts next to it did not, which is the tell: when one reader of a field
+debiases it and another does not, one of them is wrong.
+
+Worth checking wherever a field's width is one short of its useful range. The
+symptom is an operand printed as `0x0` by the specification and as the width by
+the vendor, and it reads as a boring zero in a listing.
+
+### `sext` needs something to extend
+
+```
+regA = sext((eregA & smask) >> imm2327);
+```
+
+does nothing. SLEIGH's `sext` extends to the size its context demands, and here
+the operand is already four bytes and so is the destination register. The
+`sextra` constructor that contains this line is byte-for-byte its `uextra`
+twin plus that one word, so the two compile to the same p-code and the signed
+bitfield extract returns its field zero-extended.
+
+The general shape: an extension whose source and destination are the same width
+is a copy, however it is spelled. If the bit you mean to extend from is not the
+operand's top bit — here it is `len - 1` of an extracted field — no sizing of
+the expression will reach it, and the fix has to name the width explicitly.
+
+The test that catches this must run the *unsigned* twin as a control. A fix
+applied one selector bit too wide looks identical to a correct one from the
+signed side alone.
+
+### A field declared signed can have its sign bit constrained away
+
+```
+:sh eregA, [eregB + imm9s] is ... & ins0203=0 & imm0002s ...
+```
+
+`imm0002s` is `(0,2) signed`, so its sign bit is halfword-0 bit 2 — and
+`ins0203=0`, in the same pattern, forces that bit to zero. The displacement is
+declared signed, is documented as signed, and can never be negative.
+
+This is the same family as the counter guard above, and the tell is the same:
+the field's declared extent overlaps a bit the constructor has already spent.
+Reading the `define` and reading the pattern separately both look right; only
+the overlap is wrong. Worth a mechanical check — for every `(lo,hi) signed`
+field an instruction uses, is bit `hi` left free by that instruction's own
+constraints?
+
+### A field read one bit wider than it should be can swallow a selector
+
+The halfword loads read `imm1619`, halfword-1 bits 0..=3, as the displacement's
+low bits. Bit 0 is not displacement — it is the bit that says whether the
+instruction is a load or a store. The store constructor next door reads
+`imm1719 << 1`, which is the same bits shifted into place, so the specification
+contains its own correction twelve lines away.
+
+Two generalisations. A displacement that must be even and is read as if it
+could be odd is reading one bit too many, and the bit it has taken belongs to
+something. And when two constructors over the same opcode disagree about a
+field's extent, one of them is wrong — which is a grep, not an insight.
+
+### A mnemonic can collide with a field name, and lose
+
+`pi32v2_ins_bitops.sinc` declares `:bitset ...` and `pi32v2.slaspec` declares a
+context variable `bitset`. A display-section resolver that turns every bare
+identifier matching a field, subtable or action-target name into an operand
+reference turns the mnemonic into one too — and prints nothing where the
+mnemonic should be. `pi32d` rendered ` [r0 + 0x0], r0` for two forms until this
+was found, with Ghidra's `bitset [r0 + 0x0],r0` as the arbiter.
+
+The trap in the fix is the exception: a mnemonic that names a *subtable* really
+is an operand. `:parainst is parainst ...` is how SLEIGH lets one constructor
+stand for a whole table, and suppressing it would blank the parallel and
+conditional instruction prefixes instead. So the rule is "the mnemonic is
+literal text unless it names a subtable", not "the mnemonic is literal text".
+
+It is also a reminder that a sweep comparing operand *numbers* cannot see a
+missing *name*. The invariant that catches this class is cheaper and blunter:
+no rendered instruction begins with a space.
+
 ## Performance traps
 
 ### "All candidate forms agree on a length" is not a sound prefilter
