@@ -432,28 +432,51 @@ impl Parser {
         let subtable_names: Vec<String> =
             self.isa.subtables.iter().map(|s| s.name.clone()).collect();
 
-        let fixup = |form: &mut Form| {
+        // `is_instruction` distinguishes a constructor of the root table,
+        // whose first identifier is its mnemonic, from a subtable production,
+        // whose display may begin with an operand and has no mnemonic at all.
+        let fixup = |form: &mut Form, is_instruction: bool| {
             let action_targets: Vec<String> =
                 form.actions.iter().map(|a| a.target.clone()).collect();
+            let mut past_mnemonic = !is_instruction;
             for d in &mut form.display {
-                if let Display::Literal(text) = d {
-                    let is_operand = is_ident(text)
-                        && (field_names.contains(text)
-                            || subtable_names.contains(text)
-                            || action_targets.contains(text));
-                    if is_operand {
-                        *d = Display::Operand(text.clone());
-                    }
+                let Display::Literal(text) = d else {
+                    past_mnemonic = true;
+                    continue;
+                };
+                if !is_ident(text) {
+                    continue;
+                }
+                let at_mnemonic = !past_mnemonic && *text == form.mnemonic;
+                past_mnemonic = true;
+                // A mnemonic is printed text, not an operand, even when the
+                // specification happens to have a *field* of the same name --
+                // `bitset` is both an instruction and a context variable here,
+                // and resolving the mnemonic to the variable printed the
+                // instruction with no mnemonic at all.
+                //
+                // A mnemonic that names a *subtable* is the exception, and is
+                // SLEIGH's way of making one constructor stand for a whole
+                // table: `parainst` and `cdtinst` really do render their
+                // subtable's text in the mnemonic's place.
+                if at_mnemonic && !subtable_names.contains(text) {
+                    continue;
+                }
+                if field_names.contains(text)
+                    || subtable_names.contains(text)
+                    || action_targets.contains(text)
+                {
+                    *d = Display::Operand(text.clone());
                 }
             }
         };
 
         for form in &mut self.isa.forms {
-            fixup(form);
+            fixup(form, true);
         }
         for st in &mut self.isa.subtables {
             for form in &mut st.productions {
-                fixup(form);
+                fixup(form, false);
             }
         }
     }

@@ -816,6 +816,66 @@ mod tests {
         assert_eq!(Group::from_prefix(0xe435).index, 7); // smin
     }
 
+    /// A mnemonic that collides with a context variable is still printed.
+    ///
+    /// `pi32v2_ins_bitops.sinc` has `:bitset ...` and `pi32v2.slaspec` has a
+    /// context variable also called `bitset`, so resolving display identifiers
+    /// against the name sets turned the mnemonic into an operand reference and
+    /// printed nothing in its place. Real Ghidra prints `bitset [r0 + 0x0],r0`
+    /// for `66 e8 00 00`; this decoder printed ` [r0 + 0x0], r0`.
+    ///
+    /// The exception the fix must preserve is a mnemonic that names a
+    /// *subtable* — `parainst` and `cdtinst` really do render their table's
+    /// text where a mnemonic would go.
+    #[test]
+    fn a_mnemonic_that_names_a_context_variable_is_still_printed() {
+        for (bytes, want) in [
+            (&[0x66u8, 0xe8, 0x00, 0x00][..], "bitset [r0 + 0x0], r0"),
+            (&[0x66, 0xe8, 0x00, 0x01], "bitset [r0 + 0x0], r1"),
+            // Its neighbour in the same row, which was never broken, so a fix
+            // that over-applied would show up here.
+            (&[0x66, 0xe8, 0x03, 0x00], "bitclr [r0 + 0x0], r0"),
+        ] {
+            let insn = decode_pure(bytes, 0).expect("decodes");
+            assert_eq!(insn.text(), want);
+        }
+    }
+
+    /// No instruction renders with its mnemonic missing.
+    ///
+    /// The general form of the bug above: the first character of a rendered
+    /// instruction is never a space. Sweeping every specification form's own
+    /// witness is what turns one encoding's symptom into an invariant.
+    #[test]
+    fn no_form_renders_without_a_mnemonic() {
+        let mut checked = 0usize;
+        for hw0 in 0..=u16::MAX {
+            for hw1 in [0x0000u16, 0x0001, 0x5555, 0xffff] {
+                let bytes = [
+                    hw0 as u8,
+                    (hw0 >> 8) as u8,
+                    hw1 as u8,
+                    (hw1 >> 8) as u8,
+                    0,
+                    0,
+                ];
+                let Some(insn) = decode_pure(&bytes, 0x1000) else {
+                    continue;
+                };
+                if !matches!(insn.form, Some(FormRef::Spec(_))) {
+                    continue;
+                }
+                let text = insn.text();
+                checked += 1;
+                assert!(
+                    !text.is_empty() && !text.starts_with(' '),
+                    "{hw0:#06x}/{hw1:#06x} renders as {text:?}, which has no mnemonic"
+                );
+            }
+        }
+        assert!(checked > 100_000, "only {checked} forms reached");
+    }
+
     #[test]
     fn prefix_six_is_group_zero_and_parallel() {
         // This is the one context effect that changes instruction length,
