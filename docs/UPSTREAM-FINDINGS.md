@@ -768,7 +768,7 @@ existing productions then need `ins0003` bounded the other way, or they will
 claim the new nibbles too — and `ins0412=70`'s `ins0003 > 0` wants to become
 `ins0003 <= 3`, which is the bound it was presumably reaching for.
 
-Fixing the decode leaves [finding 12](#12-pop-rets-reads-rets-from-the-wrong-end-of-the-frame) —
+Fixing the decode leaves [finding 12](#12-the-reglist4-pop-unwinds-a-frame-in-the-order-that-scrambles-it) —
 row `0x43_` restores the wrong registers even where it does decode.
 
 ---
