@@ -29,9 +29,11 @@
 
 pub mod cfg;
 pub mod class;
+pub mod diff;
 pub mod image;
 pub mod json;
 pub mod loadaddr;
+pub mod mmio;
 pub mod strings;
 pub mod xref;
 

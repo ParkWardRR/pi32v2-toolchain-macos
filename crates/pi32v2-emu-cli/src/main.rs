@@ -23,6 +23,16 @@ usage:
   --stack-size <bytes>         stack size (default 64 KiB)
   --steps <n>                  instruction budget (default 10000000, 0 = none)
   --trace                      print every instruction as it runs
+  --trace-mmio                 print every data access to a watched window,
+                               as `mmio <pc> <r|w> <addr> <width> <value>`.
+                               Without --watch, the windows are the ones
+                               --map created: a firmware routine's device
+                               accesses and nothing else. Instruction fetches
+                               never appear — they do not go through the hook
+                               this reads — so the trace is the bus, not the
+                               program.
+  --watch <addr>:<len>         an address range to trace; repeatable. Implies
+                               --trace-mmio.
   --regs                       dump the registers when it stops
   --mem <addr>:<len>           dump memory when it stops; repeatable
   --map <addr>:<len>           map readable/writable memory before starting,
@@ -60,6 +70,8 @@ struct Args {
     stack_size: u32,
     steps: u64,
     trace: bool,
+    trace_mmio: bool,
+    watch: Vec<(u32, u32)>,
     regs: bool,
     dumps: Vec<(u32, u32)>,
     maps: Vec<(u32, u32)>,
@@ -79,6 +91,8 @@ impl Default for Args {
             stack_size: 64 * 1024,
             steps: 10_000_000,
             trace: false,
+            trace_mmio: false,
+            watch: Vec::new(),
             regs: false,
             dumps: Vec::new(),
             maps: Vec::new(),
@@ -180,6 +194,22 @@ fn main() -> ExitCode {
                 }
             }
             "--trace" => a.trace = true,
+            "--trace-mmio" => a.trace_mmio = true,
+            "--watch" => {
+                let Some(v) = want("--watch") else {
+                    return ExitCode::FAILURE;
+                };
+                match v.split_once(':').map(|(lo, len)| (number(lo), number(len))) {
+                    Some((Some(x), Some(y))) => {
+                        a.watch.push((x as u32, y as u32));
+                        a.trace_mmio = true;
+                    }
+                    _ => {
+                        eprintln!("pi32emu: --watch wants <addr>:<len>, got {v}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--regs" => a.regs = true,
             "--faithful" => a.faithful = true,
             "--pure-sleigh" => a.pure = true,
@@ -291,10 +321,37 @@ fn run(a: Args) -> Result<ExitCode, String> {
         }));
     }
 
+    if a.trace_mmio {
+        // Default to the windows --map created. That is what a firmware
+        // routine's device accesses are: the ELF's own segments are its code
+        // and data, and the windows are the hardware it expects to exist.
+        emu.watch = if a.watch.is_empty() {
+            a.maps.clone()
+        } else {
+            a.watch.clone()
+        };
+        if emu.watch.is_empty() {
+            eprintln!("pi32emu: --trace-mmio with no --map and no --watch has nothing to watch");
+        }
+        let mut w = std::io::BufWriter::new(std::io::stdout().lock());
+        emu.watcher = Some(Box::new(move |acc| {
+            let _ = writeln!(
+                w,
+                "mmio {:08x} {} {:08x} {} {:08x}",
+                acc.pc,
+                if acc.write { "w" } else { "r" },
+                acc.addr,
+                acc.size,
+                acc.value as u32
+            );
+        }));
+    }
+
     let start = std::time::Instant::now();
     let trap = emu.run();
     let elapsed = start.elapsed();
     emu.tracer = None;
+    emu.watcher = None;
 
     let clean = matches!(trap, Trap::Halted { .. } | Trap::StepLimit { .. });
     println!(

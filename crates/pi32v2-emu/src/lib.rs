@@ -141,6 +141,31 @@ pub struct Step {
 /// A per-instruction callback. See [`Emu::tracer`].
 pub type Tracer = Box<dyn FnMut(&Step)>;
 
+/// One data access the machine made, as [`Emu::watch`] reports it.
+///
+/// Data only: an instruction fetch goes through [`Memory::read_bytes`] and
+/// never reaches the hook that produces these, so a trace of a device window
+/// is accesses to that device and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The program counter when the access happened.
+    ///
+    /// Architectural, so inside a delay slot it is the address of the
+    /// instruction that owns the slot rather than of the slot's own
+    /// instruction. That is the useful attribution for a driver trace —
+    /// "which instruction drove the bus" — but it is worth knowing before
+    /// using these to index a listing.
+    pub pc: u32,
+    pub write: bool,
+    pub addr: u32,
+    /// Bytes: 1, 2 or 4.
+    pub size: u8,
+    pub value: u64,
+}
+
+/// A per-access callback. See [`Emu::watcher`].
+pub type Watcher = Box<dyn FnMut(&Access)>;
+
 /// The machine.
 pub struct Emu {
     pub regs: Regs,
@@ -158,6 +183,18 @@ pub struct Emu {
     pub userops: Vec<(&'static str, Vec<u64>)>,
     /// Called once per instruction when set.
     pub tracer: Option<Tracer>,
+    /// Address ranges, `(start, len)`, whose data accesses are reported to
+    /// [`Emu::watcher`].
+    ///
+    /// Empty means report nothing, which is the default: the check runs on
+    /// every load and store, so it has to cost nothing when unused.
+    pub watch: Vec<(u32, u32)>,
+    /// Called for each access to a watched range.
+    ///
+    /// A callback rather than a vector because the interesting traces are
+    /// long — pushing one frame to a panel is hundreds of thousands of
+    /// accesses — and a caller who wants them in memory can collect them.
+    pub watcher: Option<Watcher>,
     /// Execute the specification exactly, including the places where it
     /// disagrees with the vendor toolchain about what an instruction does.
     ///
@@ -206,6 +243,8 @@ impl Emu {
             trap_on_userop: false,
             userops: Vec::new(),
             tracer: None,
+            watch: Vec::new(),
+            watcher: None,
             extensions: true,
             blocks: Vec::new(),
             delay_from: 0,
@@ -222,6 +261,37 @@ impl Emu {
 
     /// Give the machine a stack: `size` writable bytes ending at `top`, with
     /// `sp` set to the top.
+    /// Tell [`Emu::watcher`] about an access, if it falls in a watched range.
+    ///
+    /// The early return on an empty `watch` list is the point: this sits on
+    /// every load and every store the machine makes, so an emulator with no
+    /// watches set must pay one comparison for the feature and no more.
+    fn report_access(&mut self, write: bool, addr: u32, size: u8, value: u64) {
+        if self.watch.is_empty() {
+            return;
+        }
+        if !self
+            .watch
+            .iter()
+            .any(|(s, l)| addr >= *s && addr.wrapping_sub(*s) < *l)
+        {
+            return;
+        }
+        let access = Access {
+            pc: self.regs.pc(),
+            write,
+            addr,
+            size,
+            value,
+        };
+        // Take the watcher out while calling it: it is an `FnMut` that may
+        // want the machine, and leaving it borrowed would forbid that.
+        if let Some(mut w) = self.watcher.take() {
+            w(&access);
+            self.watcher = Some(w);
+        }
+    }
+
     pub fn map_stack(&mut self, top: u32, size: u32) {
         self.mem.map(top - size, size, Prot::ReadWrite);
         self.regs.set_sp(top);
@@ -582,11 +652,14 @@ impl Machine for Emu {
     }
 
     fn mem_read(&mut self, addr: u32, size: u8) -> u64 {
-        self.mem.read(addr, size)
+        let v = self.mem.read(addr, size);
+        self.report_access(false, addr, size, v);
+        v
     }
 
     fn mem_write(&mut self, addr: u32, size: u8, value: u64) {
         self.mem.write(addr, size, value);
+        self.report_access(true, addr, size, value);
     }
 
     fn packed_imm(&mut self, spec: u64, vendor: u64) -> u64 {

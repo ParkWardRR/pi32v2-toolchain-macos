@@ -8,7 +8,7 @@
 //! Every subcommand takes `--json`, because the point of a triage tool is to
 //! be driven by something else.
 
-use pi32v2_fw::{cfg, class::Class, image::Image, json, loadaddr, strings};
+use pi32v2_fw::{cfg, class::Class, diff, image::Image, json, loadaddr, mmio, strings};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -24,6 +24,10 @@ usage:
   pi32fw strings <image>       printable runs, and what references them
   pi32fw funcs <image>         recover functions by walking the code
   pi32fw callgraph <image>     the call graph, as text or Graphviz
+  pi32fw mmio <image>          candidate device windows the code points at,
+                               and — with --trace — what a run did to them
+  pi32fw diff <a> <b>          what changed between two images, matched by
+                               function shape so a relink is not a rewrite
   pi32fw carve <image>         write each region out as its own file
   pi32fw dis <image>           disassemble one region, with symbols applied
 
@@ -71,6 +75,17 @@ base:
                                found, at the cost of every small constant in
                                the region becoming a candidate.
 
+mmio:
+  --map-file <file>            names for address ranges, `<addr> <len> <name>`
+                               per line. There is no built-in register map:
+                               every entry in one would be a guess.
+  --trace <file>               a trace from `pi32emu --trace-mmio`. Summarises
+                               it, and with --cmd/--data groups it into the
+                               command/data sequences a bus driver emits.
+  --cmd <addr>                 the command register
+  --data <addr>                the data register
+  --all                        include windows only one instruction names
+
 carve:
   -o <dir>                     where to write (required)
   --only <class>               only regions of this class: code, text, data,
@@ -95,12 +110,19 @@ fn main() -> ExitCode {
 struct Opts {
     cmd: String,
     path: Option<String>,
+    /// The second image, for `diff`.
+    path2: Option<String>,
     base: u32,
     region: Option<(usize, usize)>,
     code_region: Option<(usize, usize)>,
     window: usize,
     min_score: Option<f64>,
     min_base: Option<u32>,
+    map_file: Option<String>,
+    trace_file: Option<String>,
+    cmd_reg: Option<u32>,
+    data_reg: Option<u32>,
+    all: bool,
     min_len: usize,
     refs: bool,
     encodings: Vec<strings::Encoding>,
@@ -119,6 +141,11 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let o = parse(args)?;
+    // `diff` is the one command that takes two images, so it loads its own
+    // and does not go through the single-image slicing below.
+    if o.cmd == "diff" {
+        return cmd_diff(&o);
+    }
     let bytes = read_input(o.path.as_deref())?;
     let (bytes, base) = match o.region {
         Some((off, len)) => {
@@ -142,6 +169,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "strings" => cmd_strings(&img, &o),
         "funcs" => cmd_funcs(&img, &o),
         "callgraph" => cmd_callgraph(&img, &o),
+        "mmio" => cmd_mmio(&img, &o),
         "carve" => cmd_carve(&img, &o),
         "dis" => cmd_dis(&img, &o),
         other => Err(format!("unknown command `{other}`; try --help")),
@@ -152,12 +180,18 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         cmd: String::new(),
         path: None,
+        path2: None,
         base: 0,
         region: None,
         code_region: None,
         window: pi32v2_fw::image::DEFAULT_WINDOW,
         min_score: None,
         min_base: None,
+        map_file: None,
+        trace_file: None,
+        cmd_reg: None,
+        data_reg: None,
+        all: false,
         min_len: strings::DEFAULT_MIN,
         refs: false,
         encodings: Vec::new(),
@@ -200,6 +234,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .parse()
                     .map_err(|_| "--min wants a length".to_string())?
             }
+            "--map-file" => o.map_file = Some(next("--map-file")?),
+            "--trace" => o.trace_file = Some(next("--trace")?),
+            "--cmd" => o.cmd_reg = Some(parse_u32(&next("--cmd")?)?),
+            "--data" => o.data_reg = Some(parse_u32(&next("--data")?)?),
+            "--all" => o.all = true,
             "--refs" => o.refs = true,
             "--ascii" => o.encodings.push(strings::Encoding::Ascii),
             "--utf16" => o.encodings.push(strings::Encoding::Utf16Le),
@@ -218,6 +257,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             _ if o.cmd.is_empty() => o.cmd = a.to_string(),
             _ if o.path.is_none() => o.path = Some(a.to_string()),
+            _ if o.path2.is_none() => o.path2 = Some(a.to_string()),
             _ => return Err(format!("unexpected argument `{a}`")),
         }
         i += 1;
@@ -755,6 +795,272 @@ fn cmd_callgraph(img: &Image, o: &Opts) -> Result<(), String> {
     let roots: Vec<String> = r.roots().iter().map(|f| f.label()).collect();
     println!();
     println!("roots ({}): {}", roots.len(), roots.join(" "));
+    Ok(())
+}
+
+fn cmd_mmio(img: &Image, o: &Opts) -> Result<(), String> {
+    let (off, len) = pick_code_region(img, o)?;
+    let code = img.slice(off, len).to_vec();
+    let code_base = img.addr_of(off);
+    // Constants that land inside the image are data pointers, not devices.
+    let image = img.base..img.base.wrapping_add(img.len() as u32);
+    let mut windows = mmio::discover(&code, code_base, image);
+    if let Some(p) = &o.map_file {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("reading {p}: {e}"))?;
+        mmio::Map::parse(&text)?.name_windows(&mut windows);
+    }
+    if !o.all {
+        windows.retain(|w| w.likely());
+    }
+
+    let trace = match &o.trace_file {
+        Some(p) => {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("reading {p}: {e}"))?;
+            mmio::parse_trace(&text)
+        }
+        None => Vec::new(),
+    };
+    let seqs = match (o.cmd_reg, o.data_reg) {
+        (Some(c), Some(d)) => mmio::sequences(&trace, c, d),
+        _ => Vec::new(),
+    };
+
+    if o.json {
+        let mut w = json::Writer::new();
+        w.begin_object();
+        w.array_field("windows");
+        for win in &windows {
+            w.begin_object();
+            w.addr_field("page", win.page);
+            w.str_field("name", &win.label());
+            w.addr_field("span_lo", win.span.0);
+            w.addr_field("span_hi", win.span.1);
+            w.bool_field("likely", win.likely());
+            w.array_field("named_from");
+            for a in &win.named_from {
+                w.addr_item(*a);
+            }
+            w.end_array();
+            w.end_object();
+        }
+        w.end_array();
+        if o.trace_file.is_some() {
+            w.u64_field("trace_accesses", trace.len() as u64);
+            w.array_field("write_histogram");
+            for (addr, n) in mmio::write_histogram(&trace) {
+                w.begin_object();
+                w.addr_field("addr", addr);
+                w.u64_field("writes", n as u64);
+                w.end_object();
+            }
+            w.end_array();
+            w.array_field("sequences");
+            for s in &seqs {
+                w.begin_object();
+                w.addr_field("pc", s.pc);
+                w.u64_field("cmd", s.cmd as u64);
+                w.array_field("data");
+                for d in &s.data {
+                    w.u64_item(*d as u64);
+                }
+                w.end_array();
+                w.end_object();
+            }
+            w.end_array();
+        }
+        w.end_object();
+        println!("{}", w.finish());
+        return Ok(());
+    }
+
+    println!("candidate device windows, from the constants the code materialises");
+    println!(
+        "{:>10} {:>10} {:>10} {:>5}  name",
+        "page", "lowest", "highest", "refs",
+    );
+    for win in &windows {
+        println!(
+            "{:>10} {:>10} {:>10} {:>5}  {}",
+            format!("{:08x}", win.page),
+            format!("{:08x}", win.span.0),
+            format!("{:08x}", win.span.1),
+            win.named_from.len(),
+            win.label()
+        );
+    }
+    if windows.is_empty() {
+        println!(
+            "  (none named from {} or more places; --all shows the rest)",
+            mmio::LIKELY_HITS
+        );
+    }
+    println!();
+    println!("A window is a constant the code points at and the image does not contain,");
+    println!("so RAM appears here as well as hardware. To see what is actually done to");
+    println!("one, run the routine:");
+    println!(
+        "  pi32emu <elf> --entry <fn> --map {:08x}:1000 --trace-mmio > trace.txt",
+        windows.first().map(|w| w.page).unwrap_or(0)
+    );
+
+    if o.trace_file.is_some() {
+        println!();
+        println!("trace: {} accesses", trace.len());
+        println!("{:>10} {:>8}", "addr", "writes");
+        for (addr, n) in mmio::write_histogram(&trace).iter().take(12) {
+            println!("{:>10} {:>8}", format!("{addr:08x}"), n);
+        }
+        if seqs.is_empty() && (o.cmd_reg.is_none() || o.data_reg.is_none()) {
+            println!();
+            println!("pass --cmd and --data (the top two addresses above are the usual");
+            println!("candidates) to group the trace into command/data sequences.");
+        }
+        for s in &seqs {
+            let data: Vec<String> = s.data.iter().map(|d| format!("{d:02x}")).collect();
+            println!(
+                "cmd {:02x}  from {:08x}  data [{}]",
+                s.cmd,
+                s.pc,
+                data.join(" ")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_diff(o: &Opts) -> Result<(), String> {
+    let pa = o.path.as_deref().ok_or("diff needs two images")?;
+    let pb = o.path2.as_deref().ok_or("diff needs a second image")?;
+    let a = Image::new(read_input(Some(pa))?, o.base);
+    let b = Image::new(read_input(Some(pb))?, o.base);
+    let c = diff::compare(&a, &b, o.window);
+
+    // Function-level diff needs a code region in each. Take the largest the
+    // map calls code in each image independently: the whole point is that the
+    // two need not be in the same place.
+    let pick = |img: &Image| -> Option<(usize, usize)> {
+        let regions = img.map(o.window);
+        img.code_regions(&regions).first().map(|r| (r.off, r.len))
+    };
+    let names = match &o.elf {
+        Some(p) => symbols_from_elf(p)?,
+        None => BTreeMap::new(),
+    };
+    let fd = match (o.code_region.or_else(|| pick(&a)), pick(&b)) {
+        (Some((ao, al)), Some((bo, bl))) => {
+            let (ac, bc) = (a.slice(ao, al).to_vec(), b.slice(bo, bl).to_vec());
+            let (ab, bb) = (a.addr_of(ao), b.addr_of(bo));
+            let ra = cfg::recover(&ac, ab, &o.entries, &names);
+            let rb = cfg::recover(&bc, bb, &o.entries, &names);
+            Some(diff::function_diff(&ra, &ac, ab, &rb, &bc, bb))
+        }
+        _ => None,
+    };
+
+    if o.json {
+        let mut w = json::Writer::new();
+        w.begin_object();
+        w.u64_field("bytes_a", a.len() as u64);
+        w.u64_field("bytes_b", b.len() as u64);
+        w.f64_field("identical_fraction", c.identical);
+        w.u64_field("runs", c.runs.len() as u64);
+        w.array_field("bytes_by_class");
+        for (cl, na, nb) in &c.regions.by_class {
+            w.begin_object();
+            w.str_field("class", cl.name());
+            w.u64_field("a", *na as u64);
+            w.u64_field("b", *nb as u64);
+            w.end_object();
+        }
+        w.end_array();
+        if let Some(fd) = &fd {
+            w.object_field("functions");
+            w.u64_field("unchanged", fd.unchanged.len() as u64);
+            w.u64_field("moved", fd.moved.len() as u64);
+            w.u64_field("added", fd.added.len() as u64);
+            w.u64_field("removed", fd.removed.len() as u64);
+            w.array_field("same_shape_different_bytes");
+            for p in &fd.same_shape_different_bytes {
+                w.begin_object();
+                w.addr_field("a", p.a);
+                w.addr_field("b", p.b);
+                w.i64_field("shift", p.shift);
+                w.str_field("name", &p.name);
+                w.end_object();
+            }
+            w.end_array();
+            w.end_object();
+        }
+        w.end_object();
+        println!("{}", w.finish());
+        return Ok(());
+    }
+
+    println!("a                 {pa}  ({} bytes)", a.len());
+    println!("b                 {pb}  ({} bytes)", b.len());
+    // Both the count and the percentage: a one-byte change in a 16 MB image
+    // rounds to 100% identical, and a diff tool that prints only that has
+    // told you nothing.
+    let differing: usize = c.runs.iter().filter(|r| !r.same).map(|r| r.len).sum();
+    println!(
+        "byte-identical    {:.4}%  ({differing} bytes differ in {} run(s))",
+        100.0 * c.identical,
+        c.runs.iter().filter(|r| !r.same).count()
+    );
+    println!();
+    println!("{:<8} {:>12} {:>12} {:>10}", "class", "a", "b", "change");
+    for (cl, na, nb) in &c.regions.by_class {
+        if *na == 0 && *nb == 0 {
+            continue;
+        }
+        println!(
+            "{:<8} {:>12} {:>12} {:>+10}",
+            cl.name(),
+            na,
+            nb,
+            *nb as i64 - *na as i64
+        );
+    }
+    match fd {
+        None => {
+            println!();
+            println!("no code region in one of the images, so no function-level diff");
+        }
+        Some(fd) => {
+            println!();
+            println!(
+                "functions: {} unchanged, {} moved, {} added, {} removed",
+                fd.unchanged.len(),
+                fd.moved.len(),
+                fd.added.len(),
+                fd.removed.len()
+            );
+            if !fd.same_shape_different_bytes.is_empty() {
+                println!();
+                println!("same shape, different bytes — where the constants changed:");
+                println!("{:>10} {:>10} {:>9}  name", "a", "b", "shift");
+                for p in &fd.same_shape_different_bytes {
+                    println!(
+                        "{:>10} {:>10} {:>+9x}  {}",
+                        format!("{:08x}", p.a),
+                        format!("{:08x}", p.b),
+                        p.shift,
+                        p.name
+                    );
+                }
+            }
+            for (label, list) in [("added", &fd.added), ("removed", &fd.removed)] {
+                if list.is_empty() {
+                    continue;
+                }
+                println!();
+                println!("{label}:");
+                for e in list {
+                    println!("  {e:08x}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 

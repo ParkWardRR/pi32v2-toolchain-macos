@@ -745,3 +745,109 @@ fn faithful_mode_multiplies_the_specifications_way() {
         "the specification sign-extends both operands here"
     );
 }
+
+// ───────────────────────────── watched accesses ───────────────────────
+
+/// Collect the accesses a run reports, using the shared `Rc<RefCell<…>>`
+/// idiom a `FnMut` callback forces on a test that wants the results back.
+fn watched(code: &[u8], n: usize, setup: impl FnOnce(&mut Emu)) -> Vec<Access> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let log: Rc<RefCell<Vec<Access>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let mut emu = run_from(code);
+    setup(&mut emu);
+    emu.watcher = Some(Box::new(move |a| sink.borrow_mut().push(*a)));
+    for i in 0..n {
+        emu.step()
+            .unwrap_or_else(|t| panic!("step {i} at {:#x}: {t}", emu.regs.pc()));
+    }
+    emu.watcher = None;
+    Rc::try_unwrap(log)
+        .expect("the watcher is dropped")
+        .into_inner()
+}
+
+/// `[r0+0] = r1`, the vendor compiler's output for `*p = v` — the same
+/// encoding `a_store_writes_the_word_at_the_pointer` above uses, so the two
+/// tests cannot disagree about what a store is.
+const STORE_W: [u8; 2] = [0x81, 0x60];
+/// `r0 = [r0+0]`, from `v = *p`.
+const LOAD_W: [u8; 2] = [0x00, 0x60];
+
+#[test]
+fn a_store_inside_a_watched_window_is_reported_with_its_value() {
+    let dev = 0x1c0_8000;
+    let a = watched(&STORE_W, 1, |e| {
+        e.mem.map(dev, 0x1000, Prot::ReadWrite);
+        e.watch = vec![(dev, 0x1000)];
+        e.regs.set_gpr(0, dev);
+        e.regs.set_gpr(1, 0x13);
+    });
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(a[0].write);
+    assert_eq!(a[0].addr, dev);
+    assert_eq!(a[0].size, 4);
+    assert_eq!(a[0].value, 0x13);
+    assert_eq!(a[0].pc, CODE, "attributed to the storing instruction");
+}
+
+#[test]
+fn a_load_is_reported_as_a_read_with_what_it_read() {
+    let dev = 0x1c0_8000;
+    let a = watched(&LOAD_W, 1, |e| {
+        e.mem.map(dev, 0x1000, Prot::ReadWrite);
+        e.mem.write(dev, 4, 0xDEAD_BEEF);
+        e.watch = vec![(dev, 0x1000)];
+        e.regs.set_gpr(0, dev);
+    });
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(!a[0].write);
+    assert_eq!(a[0].value, 0xDEAD_BEEF);
+}
+
+#[test]
+fn an_access_outside_every_window_is_not_reported() {
+    // Same store, pointed at the stack instead of the device.
+    let a = watched(&STORE_W, 1, |e| {
+        e.watch = vec![(0x1c0_8000, 0x1000)];
+        e.regs.set_gpr(0, STACK_TOP - 0x40);
+        e.regs.set_gpr(1, 7);
+    });
+    assert!(a.is_empty(), "{a:?}");
+}
+
+#[test]
+fn no_window_means_no_reports_at_all() {
+    let a = watched(&STORE_W, 1, |e| {
+        e.mem.map(0x1c0_8000, 0x1000, Prot::ReadWrite);
+        e.regs.set_gpr(0, 0x1c0_8000);
+        e.regs.set_gpr(1, 7);
+    });
+    assert!(a.is_empty(), "an empty watch list must report nothing");
+}
+
+#[test]
+fn an_instruction_fetch_is_not_an_access() {
+    // The window covers the code itself. Executing from it must still report
+    // nothing, because a fetch does not go through the data path — if it did,
+    // every trace of a device window would be drowned in its own program.
+    let a = watched(&STORE_W, 1, |e| {
+        e.watch = vec![(CODE, 0x1000)];
+        e.regs.set_gpr(0, STACK_TOP - 0x40);
+        e.regs.set_gpr(1, 7);
+    });
+    assert!(a.is_empty(), "a fetch was reported as a data access: {a:?}");
+}
+
+#[test]
+fn a_window_at_the_top_of_the_address_space_does_not_wrap() {
+    // base + len overflows u32. An access well below the window must not be
+    // mistaken for one inside it.
+    let a = watched(&STORE_W, 1, |e| {
+        e.watch = vec![(0xFFFF_F000, 0x2000)];
+        e.regs.set_gpr(0, STACK_TOP - 0x40);
+        e.regs.set_gpr(1, 7);
+    });
+    assert!(a.is_empty(), "{a:?}");
+}
